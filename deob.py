@@ -89,6 +89,9 @@ _add(Engine(
     markers=[
         (r"prometheus", "prometheus name", 2),
         (r"--\s*Obfuscated (?:by|with) Prometheus", "prometheus banner", HARD),
+        # every Prometheus preset opens with a string table of decimal escapes
+        (r"\Areturn\s*\(\s*function\s*\(\.\.\.\)\s*local\s+\w+\s*=\s*\{\s*\"(?:\\\d{2,3}){4,}\"",
+         "prometheus string-table prologue", HARD),
         (r"\bgoto\b|::\w+::", "lua goto flattening (prometheus trait)"),
     ],
 ))
@@ -131,6 +134,10 @@ _add(Engine(
     markers=[
         (r"chaotic\s*good|chaotic\s*evil", "luaobfuscator tier marker", 2),
         (r"luaobfuscator", "luaobfuscator name"),
+        # Chaotic presets decode strings through a v-numbered xor helper first
+        (r"local function v\d+\(v\d+,v\d+\) local v\d+=\{\};for v\d+=1, ?#v\d+ do",
+         "chaotic xor string bootstrap", HARD),
+        (r"^local v0=(?:string\.char|tonumber);local v1=", "luaobfuscator v-local prologue"),
     ],
 ))
 
@@ -151,14 +158,15 @@ _add(Engine(
 
 _add(Engine(
     key="luraph14",
-    name="Luraph v14.7 Deobfuscator (Node + Python devirt)",
-    target="Luraph v14.7",
+    name="Luraph v14.x Deobfuscator (Node + Python devirt)",
+    target="Luraph v14.7 - v14.9",
     kind="node",
     root="Luraph_Deobfuscator_Sources/Luraph_Deobfuscator_Sources/v14.7_experimental_source",
     entry="deob.js",
     args=["{in}", "-o", "{out}", "--strings"],
     markers=[
-        (r"This file was protected using Luraph Obfuscator v14\.7", "luraph v14.7 banner", HARD),
+        # also handles 14.8 / 14.9 better than luraph_py on real samples, so it ranks first
+        (r"This file was protected using Luraph Obfuscator v14\.[789]", "luraph v14.7-14.9 banner", HARD),
     ],
     notes="needs python on PATH for the symbolic devirt bridge",
 ))
@@ -189,6 +197,8 @@ _add(Engine(
     args=["{in}", "-o", "{out}"],
     markers=[
         (r"luaobfuscator\.com|ferib", "ferib signature"),
+        (r"local v\d+=getfenv or function\(\) return _ENV;end", "luaobfuscator VM env shim", 2),
+        (r"^local v0=(?:string\.char|tonumber);local v1=", "luaobfuscator v-local prologue"),
     ],
     notes="generic symbolic lifter, no banner required",
 ))
@@ -227,7 +237,7 @@ _add(Engine(
 _add(Engine(
     key="centurion",
     name="Centurion Polymorphic Deobfuscator",
-    target="Centurion / Luraph v6.x packs",
+    target="Centurion v6 / v6.1",
     kind="py",
     root="centurion-deobfuscator/centurion-deobfuscator",
     entry="centurion.py",

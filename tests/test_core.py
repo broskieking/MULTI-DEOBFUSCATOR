@@ -130,6 +130,30 @@ class DetectTests(unittest.TestCase):
         hits = deob.fingerprint("local t = { [1] = bit32.bxor, [2] = bit32.band }")
         self.assertIn("ferib", [k for k, _s, _w in hits])
 
+    def top(self, text):
+        hits = deob.fingerprint(text)
+        return hits[0][0] if hits else None
+
+    def test_prometheus_prologue_without_banner(self):
+        src = 'return(function(...)local z={"\\073\\107\\097\\113\\079\\047","\\073\\077"}'
+        self.assertEqual(self.top(src), "prometheus")
+
+    def test_luraph_14_9_prefers_luraph14(self):
+        src = "-- This file was protected using Luraph Obfuscator v14.9 [https://lura.ph/]\nreturn({})"
+        self.assertEqual([k for k, _s, _w in deob.fingerprint(src)][:2], ["luraph14", "luraph_py"])
+
+    def test_chaotic_bootstrap_goes_to_luaobfuscator(self):
+        src = ("local v0=string.char;local v1=string.byte;local function v7(v24,v25) "
+               "local v26={};for v41=1, #v24 do v6(v26,v0(v4(v1(v24),v1(v25))));end return v5(v26);end")
+        self.assertEqual(self.top(src), "luaobfuscator")
+
+    def test_luaobfuscator_vm_goes_to_ferib(self):
+        src = ("local v0=tonumber;local v1=string.byte;local v9=getfenv or function() "
+               "return _ENV;end ;local v10=setmetatable;")
+        hits = [k for k, _s, _w in deob.fingerprint(src)]
+        self.assertEqual(hits[0], "ferib")
+        self.assertIn("luaobfuscator", hits)
+
     def test_nothing(self):
         self.assertEqual(deob.fingerprint("print('hi')"), [])
 

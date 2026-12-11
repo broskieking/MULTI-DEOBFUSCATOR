@@ -140,7 +140,7 @@ Thirteen engines, one interface. The `key` is what you pass to `-e`.
 | # | key | protection | family | runtime | output |
 |---|---|---|---|---|---|
 | 01 | `luraph15` | Luraph v15.x | VM devirt | Node + Python | source |
-| 02 | `luraph14` | Luraph v14.7 | VM devirt | Node + Python | source |
+| 02 | `luraph14` | Luraph v14.7 - v14.9 | VM devirt | Node + Python | source |
 | 03 | `luraph_py` | Luraph 14.7 / 14.8 / 14.9 + IronBrew1 | VM devirt | Python | source |
 | 04 | `ferib` | LuaObfuscator.com (Ferib) | symbolic lift | Python | IR to Lua |
 | 05 | `prometheus` | Prometheus | interp + devirt | Node | source |
@@ -150,7 +150,7 @@ Thirteen engines, one interface. The `key` is what you pass to `-e`.
 | 09 | `luaobfuscator` | LuaObfuscator Chaotic Good / Evil | bytecode lift | Node | source |
 | 10 | `fuscator77` | 77fuscator 0.6.x | VM to luac | .NET 8 | stock `.luac` chunk |
 | 11 | `moonsec` | Moonsec v3 | bytecode rewriter | .NET 8 | source |
-| 12 | `centurion` | Centurion / Luraph v6.x packs | static + sandbox | Python + Luau | lift, trace, maximal |
+| 12 | `centurion` | Centurion v6 / v6.1 | static + sandbox | Python + Luau | lift, trace, maximal |
 | 13 | `layered` | multi-layer Luau VM protectors | live constant recovery | Python + Luau | strings, pools, blobs |
 
 `deob list` renders the same inventory live, with readiness per engine:
@@ -166,7 +166,7 @@ A not-ready engine shows *why* in the STATUS column (`source missing`,
 | KEY           | TARGET                           | STACK  | STATUS  |
 +---------------+----------------------------------+--------+---------+
 | luraph15      | Luraph v15.x                     | node   | ready   |
-| luraph14      | Luraph v14.7                     | node   | ready   |
+| luraph14      | Luraph v14.7 - v14.9             | node   | ready   |
 | luraph_py     | Luraph 14.7 / 14.8 / 14.9        | py     | ready   |
 | ferib         | LuaObfuscator.com (Ferib) VM     | py     | ready   |
 | prometheus    | Prometheus                       | node   | ready   |
@@ -176,7 +176,7 @@ A not-ready engine shows *why* in the STATUS column (`source missing`,
 | luaobfuscator | LuaObfuscator Chaotic Good/Evil  | node   | ready   |
 | fuscator77    | 77fuscator 0.6.x                 | dotnet | ready   |
 | moonsec       | Moonsec v3                       | dotnet | ready   |
-| centurion     | Centurion / Luraph v6.x packs    | py     | ready   |
+| centurion     | Centurion v6 / v6.1              | py     | ready   |
 | layered       | multi-layer Luau VM protectors   | py     | ready   |
 +---------------+----------------------------------+--------+---------+
 ```
