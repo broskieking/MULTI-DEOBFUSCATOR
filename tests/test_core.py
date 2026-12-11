@@ -190,19 +190,19 @@ class RunnerTests(unittest.TestCase):
 
     def test_engine_admitting_failure_is_partial(self):
         r = self.run_it(self.engine(
-            "import sys; open(sys.argv[2], 'w').write('-- x\n' * 50)\n"
+            "import sys; open(sys.argv[2], 'w').write('-- x ' * 50)\n"
             "print('[*] run status: script error: boom')"))
         self.assertEqual(r["status"], "partial")
         self.assertIn("replay hit a script error", r["degraded"])
 
     def test_virtualized_leftovers_are_partial(self):
         r = self.run_it(self.engine(
-            "import sys; open(sys.argv[2], 'w').write('error(\"x, not devirtualized\")\n' * 9)"))
+            "import sys; open(sys.argv[2], 'w').write('error(\"x, not devirtualized\") ' * 9)"))
         self.assertEqual(r["status"], "partial")
 
     def test_zero_unlifted_blocks_is_clean(self):
         r = self.run_it(self.engine(
-            "import sys; open(sys.argv[2], 'w').write('-- x\n' * 50)\n"
+            "import sys; open(sys.argv[2], 'w').write('-- x ' * 50)\n"
             "print('1 functions, 0 unlifted blocks')"))
         self.assertEqual(r["status"], "ok")
 
