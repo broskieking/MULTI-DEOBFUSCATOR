@@ -85,13 +85,21 @@ For each engine:
 ```python
 produced = primary is not None and primary.stat().st_size > 0
 tiny     = produced and primary.stat().st_size < 64 and src.stat().st_size > 2048
-ok       = produced and code == 0 and mode_used == "primary" and not tiny
+degraded = degradation(log, primary)    # the engine's own admissions, see below
+ok       = produced and code == 0 and mode_used == "primary" and not tiny and not degraded
 status   = "ok" if ok else ("partial" if produced else "fail")
 ```
 
 The `tiny` guard exists because several engines exit 0 with a 15-byte stub on a
 200 KB input. That is a failure with better manners, and it is reported as
 `partial`, never as `ok`.
+
+`degradation()` reads the engine's log and the head of its output for the
+engine admitting the result is incomplete: a script error during replay, a
+trace fallback, a lift that only recovered the loader, unlifted blocks,
+functions left virtualized, unstructured jumps. Each hit is a reason, stored in
+`report.json` under `degraded`. Patterns live in `DEGRADED_LOG` /
+`DEGRADED_OUT`; add one whenever an engine is caught exiting 0 on a bad result.
 
 ## 5. Layered engine
 

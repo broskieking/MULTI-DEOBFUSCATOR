@@ -188,6 +188,24 @@ class RunnerTests(unittest.TestCase):
         r = self.run_it(e)
         self.assertEqual((r["status"], r["mode"]), ("partial", "fallback"))
 
+    def test_engine_admitting_failure_is_partial(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write('-- x\n' * 50)\n"
+            "print('[*] run status: script error: boom')"))
+        self.assertEqual(r["status"], "partial")
+        self.assertIn("replay hit a script error", r["degraded"])
+
+    def test_virtualized_leftovers_are_partial(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write('error(\"x, not devirtualized\")\n' * 9)"))
+        self.assertEqual(r["status"], "partial")
+
+    def test_zero_unlifted_blocks_is_clean(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write('-- x\n' * 50)\n"
+            "print('1 functions, 0 unlifted blocks')"))
+        self.assertEqual(r["status"], "ok")
+
     def test_timeout(self):
         r = self.run_it(self.engine("import time; time.sleep(30)"), timeout=1)
         self.assertEqual((r["status"], r["exit"]), ("fail", -9))

@@ -194,7 +194,7 @@ A deobfuscator that lies to you is worse than one that fails.
 | status | meaning |
 |---|---|
 | `ok` | exit 0 and a real file came out |
-| `part` | something usable came out, but the engine flagged it incomplete — a trace-only fallback, a non-zero exit, or a stub far too small for the input |
+| `part` | something came out, but it is incomplete — a trace-only fallback, a non-zero exit, a stub far too small for the input, or the engine itself admitting it (script error during replay, unlifted blocks, functions left virtualized, unstructured jumps). The reasons are printed and stored as `degraded` in `report.json` |
 | `fail` | no output, or the engine rejected the file |
 
 Every run writes `_log.txt` with the exact command line, stdout, stderr and exit

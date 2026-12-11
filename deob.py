@@ -727,7 +727,10 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
     produced = size > 0
     # several engines exit 0 with a 15-byte stub on a 200 KB input: that is not a success
     tiny = produced and size < 64 and src.stat().st_size > 2048
-    ok = produced and code == 0 and mode_used == "primary" and not tiny
+    degraded = degradation(out + "\n" + err, primary) if produced else []
+    if tiny:
+        degraded.insert(0, f"{size}-byte stub for a {src.stat().st_size}-byte input")
+    ok = produced and code == 0 and mode_used == "primary" and not degraded
     status = "ok" if ok else ("partial" if produced else "fail")
     if verbose:
         for line in (out + err).strip().splitlines()[-6:]:
@@ -742,8 +745,44 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
         "primary": str(primary) if primary else None,
         "size": size,
         "files": [str(p) for p in files],
+        "degraded": degraded,
         "stderr_tail": "\n".join(err.strip().splitlines()[-4:]),
     }
+
+
+# Engines that exit 0 often still say, in their own words, that the result is
+# incomplete. Any of these turns an `ok` into `partial`.
+DEGRADED_LOG = [
+    (r"run status:\s*script error", "replay hit a script error"),
+    (r"trace-assisted|trace-only|--trace-fallback", "trace fallback, not a full lift"),
+    (r"resolved to bootstrap|runtime scaffolding", "lifted the loader, not the payload"),
+    (r"unresolved VM state", "unresolved VM states"),
+    (r"\b(\d+) unlifted blocks", "unlifted blocks"),
+]
+DEGRADED_OUT = [
+    (r"not devirtualized", "functions left virtualized"),
+    (r"devirt: unstructured jump", "unstructured jumps in output"),
+]
+OUT_SCAN = 4_000_000   # bytes of the primary output scanned for degradation markers
+
+
+def degradation(log: str, primary: Path | None) -> list[str]:
+    """Why a run that 'succeeded' is actually incomplete; empty when it is clean."""
+    why = []
+    for pattern, label in DEGRADED_LOG:
+        hits = re.findall(pattern, log, re.IGNORECASE)
+        if label == "unlifted blocks":
+            hits = [h for h in hits if int(h) > 0]
+        if hits:
+            why.append(label)
+    if primary is not None:
+        with open(primary, "rb") as fh:
+            body = fh.read(OUT_SCAN).decode("latin-1")
+        for pattern, label in DEGRADED_OUT:
+            n = len(re.findall(pattern, body))
+            if n:
+                why.append(f"{label} x{n}")
+    return why
 
 
 STATUS_TAG = {"ok": " ok ", "partial": "part", "fail": "fail"}
@@ -801,7 +840,8 @@ def cmd_run(args) -> int:
                 if not keep_going:
                     break
             elif res["status"] == "partial":
-                print(f"[{tag}] {key}: {res['size']} bytes (exit {res['exit']}, incomplete) "
+                reason = "; ".join(res["degraded"]) or f"exit {res['exit']}"
+                print(f"[{tag}] {key}: {res['size']} bytes, incomplete ({reason}) "
                       f"-> {res['primary']}")
             else:
                 last = res["stderr_tail"].splitlines()[-1] if res["stderr_tail"] else ""
