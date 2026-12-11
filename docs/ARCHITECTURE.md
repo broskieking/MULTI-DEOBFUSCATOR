@@ -37,10 +37,11 @@ class Engine:
     entry: str                   # entrypoint inside root
     args: list[str]              # {in} {out} {outdir} placeholders
     ext: str = ".lua"
-    markers: list[(regex, label)]
-    requires: tuple[str, ...]
-    env: dict[str, str]
+    markers: list[(regex, label[, weight])]
+    requires: tuple[str, ...]        # extra tools that must be on PATH
+    env: dict[str, str]              # {tools} {vendor} {home} {exe} placeholders
     fallback_args: list[str] | None
+    needs_luau: bool                 # implied by a non-empty env
 ```
 
 The registry is the single source of truth: `list`, `detect`, `run`, `build`,
@@ -51,15 +52,17 @@ runner.
 
 `fingerprint(text)` scores every engine:
 
-- each marker regex that matches adds a weighted score — hard signatures
-  (banners, blob headers) score higher than structural guesses;
+- each marker regex that matches adds its weight — hard signatures
+  (banners, blob headers) carry `HARD` (3), structural guesses 1; regexes are
+  compiled once at registration;
 - repeated hits add a little, capped, so a giant file cannot win by volume;
 - shape-only fallbacks catch stripped banners: an opcode table over
   `bit32`/`buffer`, an `LPH`-style constant marker, a generic dispatch table;
 - results are ordered by score, then by the engine's prior.
 
 `run` without `--all` walks that order and stops at the first `ok`. No match at
-all means the whole ladder is tried in prior order.
+all means the whole ladder is tried in prior order; `--fallthrough` appends the
+rest of the ladder after the detected engines.
 
 ## 3. Runner
 
@@ -98,7 +101,14 @@ details are in [ENGINES.md](ENGINES.md#layered).
 
 The one non-obvious constraint: the target ends its chunk in a way that forbids
 any further top-level statement, so instrumentation is attached *inside* call
-expressions (`__rec(name, call)`) rather than appended after statements.
+expressions (`__rec(name, call)`) rather than appended after statements, and the
+whole target runs as the body of `local function __replay(...)` under `pcall`,
+so the error that stopped the replay is reported instead of lost.
+
+Call sites are found with the lexer in `luatok.py`, never with a bare regex:
+text inside strings and `--[[ long comments ]]` is never rewritten, and method
+calls (`obj.dec(` / `obj:dec(`) are left alone. The source is read and written
+as latin-1 so ciphertext literals with raw high bytes reach Luau byte-exact.
 
 ## 6. Filesystem
 

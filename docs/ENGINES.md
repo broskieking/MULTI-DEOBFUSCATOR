@@ -83,8 +83,10 @@ Output, under `out_live/<name>/`:
 | `blobs/*.bin` | binary payloads plus `blobs.json` with ASCII ratio and bytecode flag |
 | `report.json` | functions instrumented, calls recorded, where the replay stopped |
 
-Add `--no-blobs` when you only care about the text, and `--timeout` when a load
-phase is slow.
+Add `--no-blobs` when you only care about the text, `--timeout` when a load
+phase is slow, and `--keep-harness` to keep the generated `.luau` in `work/` for
+debugging. Exit code is `0` when something was recovered and `4` when the replay
+ran but produced nothing, so `deob.py` reports that run as `partial`, never `ok`.
 
 ## Adding an engine
 
@@ -98,8 +100,8 @@ _add(Engine(
     entry="cli.js",                    # entrypoint inside it
     args=["{in}", "-o", "{out}"],      # {in} {out} {outdir}
     markers=[
-        (r"--\s*protected by MyObfuscator", "banner"),
-        (r"MyVM\[opcodes\]", "vm shape"),
+        (r"--\s*protected by MyObfuscator", "banner", HARD),   # only it writes this
+        (r"MyVM\[opcodes\]", "vm shape"),                     # weight 1
     ],
 ))
 ```

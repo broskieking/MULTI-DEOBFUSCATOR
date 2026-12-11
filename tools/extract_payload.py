@@ -1,118 +1,84 @@
+#!/usr/bin/env python3
 # --discord.gg/Nkkq33F8GY--
-"""Extract a Lua function definition from source text by matching block ends.
+"""Extract a Lua function definition, or a string literal passed to a call.
 
-`for`/`while` open their block through their trailing `do`, so only
-function/if/do/repeat count as openers. Strings and comments are skipped.
+    python tools/extract_payload.py target.lua NAME            print function NAME
+    python tools/extract_payload.py target.lua NAME --call 0   print 1st literal passed to NAME(
+
+Lexing (strings, long brackets, comments) is shared with deob_live via luatok.
 """
 from __future__ import annotations
 
+import argparse
+import sys
+from pathlib import Path
 
-def tokens(src: str, start: int = 0):
-    """Yield (kind, text, start, end) for every token."""
-    i, n = start, len(src)
-    while i < n:
-        c = src[i]
-        if c in "\"'":
-            q = c
-            j = i + 1
-            while j < n:
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == q:
-                    break
-                j += 1
-            yield "string", src[i:j + 1], i, j + 1
-            i = j + 1
-            continue
-        if c == "-" and src.startswith("--", i):
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            yield "comment", "", i, j
-            i = j + 1
-            continue
-        if c.isalpha() or c == "_":
-            j = i
-            while j < n and (src[j].isalnum() or src[j] == "_"):
-                j += 1
-            yield "word", src[i:j], i, j
-            i = j
-            continue
-        if c.isdigit():
-            j = i
-            while j < n and (src[j].isalnum() or src[j] in "._"):
-                j += 1
-            yield "number", src[i:j], i, j
-            i = j
-            continue
-        yield "punct", c, i, i + 1
-        i += 1
-
-
-OPENERS = {"function", "if", "do", "repeat"}
-CLOSERS = {"end", "until"}
-
-
-def block_end(src: str, open_pos: int) -> int:
-    depth = 0
-    for kind, text, _s, e in tokens(src, open_pos):
-        if kind != "word":
-            continue
-        if text in OPENERS:
-            depth += 1
-        elif text in CLOSERS:
-            depth -= 1
-            if depth == 0:
-                return e
-    return -1
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from luatok import block_end, tokens  # noqa: E402
 
 
 def find_function(src: str, name: str) -> tuple[int, int] | None:
-    at = src.find(f"function {name}(")
-    if at < 0:
-        return None
-    start = at
-    head = src.rfind("local", max(0, at - 12), at)
-    if head >= 0 and src[head:at].strip() == "local":
-        start = head
-    end = block_end(src, at)
-    return (start, end) if end > 0 else None
+    """(start, end) of `[local] function NAME(`, including the `local`."""
+    toks = [t for t in tokens(src) if t[0] != "comment"]
+    for i in range(len(toks) - 2):
+        if toks[i][:2] == ("word", "function") and toks[i + 1][1] == name and toks[i + 2][1] == "(":
+            start = toks[i - 1][2] if i and toks[i - 1][:2] == ("word", "local") else toks[i][2]
+            end = block_end(src, toks[i][2])
+            return (start, end) if end > 0 else None
+    return None
 
 
 def find_call_literal(src: str, fn: str, occurrence: int = 0) -> tuple[str, int] | None:
-    """Return (literal body, offset) for the Nth direct string argument to fn."""
+    """(literal body, offset of the literal) for the Nth `fn("...")` call."""
+    toks = [t for t in tokens(src) if t[0] != "comment"]
     seen = 0
-    i = 0
-    while True:
-        at = src.find(f"{fn}(", i)
-        if at < 0:
-            return None
-        j = at + len(fn) + 1
-        while j < len(src) and src[j] in " \t\n":
-            j += 1
-        if j < len(src) and src[j] in "\"'":
-            q = src[j]
-            k = j + 1
-            while k < len(src):
-                if src[k] == "\\":
-                    k += 2
-                    continue
-                if src[k] == q:
-                    break
-                k += 1
-            if seen == occurrence:
-                return src[j + 1:k], j
-            seen += 1
-        i = at + len(fn)
+    for i in range(len(toks) - 2):
+        if toks[i][:2] != ("word", fn) or toks[i + 1][1] != "(" or toks[i + 2][0] != "string":
+            continue
+        if i and toks[i - 1][1] in (".", ":", "function"):
+            continue
+        if seen == occurrence:
+            lit = toks[i + 2][1]
+            if lit[0] in "\"'`":
+                body = lit[1:-1]
+            else:                                   # [==[ long ]==]
+                level = lit.index("[", 1) + 1
+                body = lit[level:-level]
+            return body, toks[i + 2][2]
+        seen += 1
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("file")
+    ap.add_argument("name")
+    ap.add_argument("--call", type=int, metavar="N",
+                    help="print the Nth string literal passed to NAME instead")
+    ap.add_argument("--max", type=int, default=1500, help="truncate output (0 = no limit)")
+    args = ap.parse_args(argv)
+
+    src = Path(args.file).read_text(encoding="latin-1")
+    if args.call is not None:
+        hit = find_call_literal(src, args.name, args.call)
+        if hit is None:
+            print(f"no call #{args.call} of {args.name}(\"...\")", file=sys.stderr)
+            return 1
+        body, at = hit
+        print(f"offset {at} len {len(body)}")
+        print(body[:args.max] if args.max else body)
+        return 0
+
+    span = find_function(src, args.name)
+    if span is None:
+        print(f"function {args.name} not found", file=sys.stderr)
+        return 1
+    text = src[span[0]:span[1]]
+    print(f"span {span} len {len(text)}")
+    print(text[:args.max] if args.max else text)
+    return 0
 
 
 if __name__ == "__main__":
-    import sys
-    from pathlib import Path
-
-    src = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
-    name = sys.argv[2]
-    span = find_function(src, name)
-    print("span", span, "len", (span[1] - span[0]) if span else 0)
-    if span:
-        print(src[span[0]:span[1]][:1500])
+    sys.exit(main())

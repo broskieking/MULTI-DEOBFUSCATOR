@@ -7,6 +7,8 @@
     python deob.py run <file.lua>            auto-detect, run the matching engine
     python deob.py run <file.lua> --all      run every engine, keep every dump
     python deob.py run <file.lua> -e hercules -o clean.lua
+    python deob.py doctor                    what is missing, and why
+    python deob.py setup                     fetch luau, build the .NET engines
     python deob.py build                     build the .NET engines
     python deob.py selftest                  each engine against its own samples
 """
@@ -45,17 +47,34 @@ class Engine:
     entry: str                      # relative to root
     args: list[str]                 # {in} {out} {outdir} placeholders
     ext: str = ".lua"
-    markers: list[tuple[str, str]] = field(default_factory=list)
+    # (regex, label) or (regex, label, weight). Hard signatures (banners, blob
+    # headers) should weigh 3; structural guesses default to 1.
+    markers: list[tuple] = field(default_factory=list)
     requires: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
     fallback_args: list[str] | None = None
+    needs_luau: bool = False
     notes: str = ""
+    compiled: list[tuple[re.Pattern, str, int]] = field(default_factory=list, repr=False)
+
+    def __post_init__(self) -> None:
+        flags = re.MULTILINE | re.IGNORECASE
+        for m in self.markers:
+            pattern, label = m[0], m[1]
+            weight = m[2] if len(m) > 2 else 1
+            self.compiled.append((re.compile(pattern, flags), label, weight))
+        if self.env:
+            self.needs_luau = True
 
 
 ENGINES: dict[str, Engine] = {}
 
+HARD = 3   # weight of a signature that only this obfuscator produces
+
 
 def _add(e: Engine) -> None:
+    if e.key in ENGINES:
+        raise ValueError(f"duplicate engine key: {e.key}")
     ENGINES[e.key] = e
 
 
@@ -68,8 +87,8 @@ _add(Engine(
     entry="bin/pdeobf.js",
     args=["{in}", "-o", "{out}"],
     markers=[
-        (r"prometheus", "prometheus name"),
-        (r"--\s*Obfuscated (?:by|with) Prometheus", "prometheus banner"),
+        (r"prometheus", "prometheus name", 2),
+        (r"--\s*Obfuscated (?:by|with) Prometheus", "prometheus banner", HARD),
         (r"\bgoto\b|::\w+::", "lua goto flattening (prometheus trait)"),
     ],
 ))
@@ -83,8 +102,8 @@ _add(Engine(
     entry="deobfhercules.py",
     args=["{in}", "{out}"],
     markers=[
-        (r"hercules", "hercules name"),
-        (r"Hercules\s+Obfuscator", "hercules banner"),
+        (r"hercules", "hercules name", HARD),
+        (r"Hercules\s+Obfuscator", "hercules banner", HARD),
     ],
 ))
 
@@ -97,7 +116,7 @@ _add(Engine(
     entry="index.js",
     args=["{in}", "{out}"],
     markers=[
-        (r"ironveil", "ironveil name"),
+        (r"ironveil", "ironveil name", HARD),
     ],
 ))
 
@@ -110,7 +129,7 @@ _add(Engine(
     entry="index.js",
     args=["{in}", "--out", "{out}"],
     markers=[
-        (r"chaotic\s*good|chaotic\s*evil", "luaobfuscator tier marker"),
+        (r"chaotic\s*good|chaotic\s*evil", "luaobfuscator tier marker", 2),
         (r"luaobfuscator", "luaobfuscator name"),
     ],
 ))
@@ -124,8 +143,8 @@ _add(Engine(
     entry="deob.js",
     args=["{in}", "-o", "{out}", "--strings"],
     markers=[
-        (r"This file was protected using Luraph Obfuscator v15", "luraph v15 banner"),
-        (r"Luraph Obfuscator v15", "luraph v15 banner"),
+        (r"This file was protected using Luraph Obfuscator v15", "luraph v15 banner", HARD),
+        (r"Luraph Obfuscator v15", "luraph v15 banner", HARD),
     ],
     notes="needs python on PATH for the symbolic devirt bridge",
 ))
@@ -139,7 +158,7 @@ _add(Engine(
     entry="deob.js",
     args=["{in}", "-o", "{out}", "--strings"],
     markers=[
-        (r"This file was protected using Luraph Obfuscator v14\.7", "luraph v14.7 banner"),
+        (r"This file was protected using Luraph Obfuscator v14\.7", "luraph v14.7 banner", HARD),
     ],
     notes="needs python on PATH for the symbolic devirt bridge",
 ))
@@ -153,8 +172,8 @@ _add(Engine(
     entry="cli.py",
     args=["{in}", "-o", "{out}", "--strings"],
     markers=[
-        (r"This file was protected using Luraph Obfuscator v14\.[789]", "luraph v14 banner"),
-        (r"^\s*local init = \(function\(\.\.\.", "luraph v14.8 init shape"),
+        (r"This file was protected using Luraph Obfuscator v14\.[789]", "luraph v14 banner", HARD),
+        (r"^\s*local init = \(function\(\.\.\.", "luraph v14.8 init shape", HARD),
     ],
     fallback_args=["{in}", "-o", "{out}", "--strings", "--trace-fallback"],
     notes="falls back to a behaviour trace when full devirt bails",
@@ -184,8 +203,8 @@ _add(Engine(
     args=["{in}", "-o", "{out}", "--strings"],
     ext=".luac",
     markers=[
-        (r"77FUS\|", "77fuscator blob header"),
-        (r"77fuscator", "77fuscator name"),
+        (r"77FUS\|", "77fuscator blob header", HARD),
+        (r"77fuscator", "77fuscator name", HARD),
     ],
     requires=("dotnet",),
 ))
@@ -199,8 +218,8 @@ _add(Engine(
     entry="MoonsecDeobfuscator.csproj",
     args=["-dev", "-i", "{in}", "-o", "{out}"],
     markers=[
-        (r"moonsec", "moonsec name"),
-        (r"MoonSec\s*V\d", "moonsec banner"),
+        (r"moonsec", "moonsec name", HARD),
+        (r"MoonSec\s*V\d", "moonsec banner", HARD),
     ],
     requires=("dotnet",),
 ))
@@ -217,9 +236,9 @@ _add(Engine(
         (r"centurion", "centurion name"),
     ],
     env={
-        "CENT_LUAU_LUAU": "{tools}/luau.exe",
-        "CENT_LUAU_LUAU_COMPILE": "{tools}/luau-compile.exe",
-        "CENT_LUAU_LUAU_AST": "{tools}/luau-ast.exe",
+        "CENT_LUAU_LUAU": "{tools}/luau{exe}",
+        "CENT_LUAU_LUAU_COMPILE": "{tools}/luau-compile{exe}",
+        "CENT_LUAU_LUAU_AST": "{tools}/luau-ast{exe}",
         "CENT_SANDBOX": "{vendor}/luraph-v15-v14.x-deobfuscator-main/luraph-v15-v14.x-deobfuscator-main/Deobfuscator/deobf",
         "CENT_SAMPLES": "{vendor}/centurion-deobfuscator/centurion-deobfuscator/samples",
     },
@@ -235,9 +254,9 @@ _add(Engine(
     entry="cli.js",
     args=["{in}", "-o", "{out}"],
     markers=[
-        (r"clydeprotectionde\.cloud", "clyde protection domain"),
-        (r"clydeprotection", "clyde protection marker"),
-        (r"ClydeProtection Just like VMProtect", "clyde banner"),
+        (r"clydeprotectionde\.cloud", "clyde protection domain", HARD),
+        (r"clydeprotection", "clyde protection marker", 2),
+        (r"ClydeProtection Just like VMProtect", "clyde banner", HARD),
         (r"local _dK=\{", "clyde register VM shape"),
     ],
     notes="static, handles debug/normal/max and both VM families",
@@ -250,9 +269,10 @@ _add(Engine(
     kind="py",
     root="",
     entry="deob_live.py",
-    args=["{in}", "--out", "{outdir}", "--stubs"],
+    args=["{in}", "--out", "{outdir}", "--flat", "--stubs"],
+    needs_luau=True,
     markers=[
-        (r"local \w+=rawset local \w+=game", "multi-layer alias header"),
+        (r"local \w+=rawset local \w+=game", "multi-layer alias header", 2),
         (r"\[\d{6,8}\]\[\d{6,8}\]", "two-level constant pool"),
     ],
     notes="runs the loader in luau and records every decrypted constant",
@@ -263,7 +283,12 @@ AUTO_ORDER = [
     "prometheus", "clyde", "hercules", "ironveil", "luaobfuscator",
     "fuscator77", "moonsec", "centurion", "layered",
 ]
+# engines registered without a slot above still take part, after the known ones
+AUTO_ORDER += [k for k in ENGINES if k not in AUTO_ORDER]
 
+
+def prior(key: str) -> int:
+    return AUTO_ORDER.index(key) if key in AUTO_ORDER else len(AUTO_ORDER)
 
 
 def engine_root(e: Engine) -> Path:
@@ -271,23 +296,28 @@ def engine_root(e: Engine) -> Path:
 
 
 def tool_version(cmd: str) -> str | None:
-    try:
-        r = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=20)
-        line = (r.stdout or r.stderr).strip().splitlines()
-        return line[0].strip() if line else "present"
-    except Exception:
+    if shutil.which(cmd) is None:
+        return None
+    for flag in ("--version", "-v"):
         try:
-            r = subprocess.run([cmd, "-v"], capture_output=True, text=True, timeout=20)
-            line = (r.stdout or r.stderr).strip().splitlines()
-            return line[0].strip() if line else "present"
-        except Exception:
-            return None
+            r = subprocess.run([cmd, flag], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        line = (r.stdout or r.stderr).strip().splitlines()
+        if r.returncode == 0 and line:
+            return line[0].strip()
+    return "present"
 
 
 def dotnet_exe(e: Engine) -> Path | None:
+    """The built engine: prefer the assembly named after the project."""
     target = BUILD / e.key
     if not target.is_dir():
         return None
+    stem = Path(e.entry).stem
+    for name in (f"{stem}.exe", f"{stem}.dll"):
+        if (target / name).is_file():
+            return target / name
     for pat in ("*.exe", "*.dll"):
         hits = sorted(target.glob(pat))
         if hits:
@@ -295,50 +325,87 @@ def dotnet_exe(e: Engine) -> Path | None:
     return None
 
 
+EXE = ".exe" if os.name == "nt" else ""
 LUAU_DIR = HOME / "_tools" / "luau"
-LUAU_TAG = "0.747"
+LUAU_TAG = os.environ.get("DEOB_LUAU_TAG", "0.747")
+
+
+def luau_asset() -> str | None:
+    """Release asset name for this platform, or None if Luau ships no binary for it."""
+    if sys.platform.startswith("win"):
+        return "luau-windows.zip"
+    if sys.platform == "darwin":
+        return "luau-macos.zip"
+    if sys.platform.startswith("linux"):
+        return "luau-ubuntu.zip"
+    return None
+
+
+def luau_ready() -> bool:
+    return (LUAU_DIR / f"luau{EXE}").is_file()
 
 
 def ensure_luau() -> tuple[bool, str]:
-    exe = LUAU_DIR / "luau.exe"
+    exe = LUAU_DIR / f"luau{EXE}"
     if exe.is_file():
-        return True, str(exe)
+        return True, f"{exe} (already present)"
+    asset = luau_asset()
+    if asset is None:
+        return False, f"no prebuilt luau for {sys.platform}; build it and copy into {LUAU_DIR}"
     import io
     import urllib.request
     import zipfile
 
     LUAU_DIR.mkdir(parents=True, exist_ok=True)
-    url = f"https://github.com/luau-lang/luau/releases/download/{LUAU_TAG}/luau-windows.zip"
+    url = f"https://github.com/luau-lang/luau/releases/download/{LUAU_TAG}/{asset}"
     try:
         with urllib.request.urlopen(url, timeout=120) as resp:
             blob = resp.read()
         with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            for member in zf.namelist():
+                dest = (LUAU_DIR / member).resolve()
+                if LUAU_DIR.resolve() not in dest.parents and dest != LUAU_DIR.resolve():
+                    return False, f"refusing to extract outside {LUAU_DIR}: {member}"
             zf.extractall(LUAU_DIR)
     except Exception as exc:
-        return False, f"download failed: {exc}"
+        return False, f"download failed ({url}): {exc}"
+    if os.name != "nt":
+        for p in LUAU_DIR.iterdir():
+            if p.is_file() and p.name.startswith("luau"):
+                p.chmod(p.stat().st_mode | 0o111)
     return exe.is_file(), str(exe)
+
+
+RUNTIME = {"node": "node", "dotnet": "dotnet"}
 
 
 def engine_ready(e: Engine) -> tuple[bool, str]:
     root = engine_root(e)
     if not root.is_dir():
         return False, "source missing"
-    if e.env and not (LUAU_DIR / "luau.exe").is_file():
-        return False, "luau binaries missing (run: python deob.py setup)"
+    for tool in (*e.requires, RUNTIME.get(e.kind, "")):
+        if tool and shutil.which(tool) is None:
+            return False, f"{tool} not on PATH"
+    if e.needs_luau and not luau_ready():
+        return False, "luau missing (run: python deob.py setup)"
     if e.kind == "dotnet":
-        exe = dotnet_exe(e)
-        if exe is None:
+        if dotnet_exe(e) is None:
             return False, "not built (run: python deob.py build)"
-        if shutil.which("dotnet") is None:
-            return False, "dotnet not on PATH"
         return True, "built"
     if not (root / e.entry).is_file():
         return False, f"entry missing: {e.entry}"
-    if e.kind == "node" and shutil.which("node") is None:
-        return False, "node not on PATH"
-    if e.kind == "py" and not Path(PY).exists():
-        return False, "python not found"
     return True, "ready"
+
+
+BUILD_TIMEOUT = 900
+
+
+def _build(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True,
+                              errors="replace", timeout=BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, -9, "", f"build timed out after {BUILD_TIMEOUT}s")
 
 
 def build_engine(e: Engine, verbose: bool = False) -> tuple[bool, str]:
@@ -353,7 +420,7 @@ def build_engine(e: Engine, verbose: bool = False) -> tuple[bool, str]:
 
     outdir = BUILD / e.key
     cmd = ["dotnet", "build", str(proj), "-c", "Release", "-o", str(outdir), "-nologo", "-v", "q"]
-    r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True)
+    r = _build(cmd, root)
     if r.returncode != 0 and "NETSDK1045" in (r.stdout + r.stderr):
         work = BUILD / f"{e.key}_src"
         if work.exists():
@@ -365,7 +432,7 @@ def build_engine(e: Engine, verbose: bool = False) -> tuple[bool, str]:
                       "<TargetFramework>net8.0</TargetFramework>", text)
         proj2.write_text(text, encoding="utf-8")
         cmd = ["dotnet", "build", str(proj2), "-c", "Release", "-o", str(outdir), "-nologo", "-v", "q"]
-        r = subprocess.run(cmd, cwd=str(work), capture_output=True, text=True)
+        r = _build(cmd, work)
     if r.returncode != 0 or dotnet_exe(e) is None:
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
         return False, tail or "build failed"
@@ -394,7 +461,8 @@ def engine_env(e: Engine) -> dict[str, str]:
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")
     subs = {
-        "{tools}": str(HOME / "_tools" / "luau"),
+        "{tools}": str(LUAU_DIR),
+        "{exe}": EXE,
         "{vendor}": str(VENDOR),
         "{home}": str(HOME),
     }
@@ -419,7 +487,7 @@ def snapshot(d: Path) -> dict[Path, float]:
 
 
 JUNK_TOKENS = ("harness", ".trace.", ".raw.", "_index", "probe", "_log")
-GOOD_TOKENS = ("reconstructed", "clean", "beautified", "maximal", "deobf", "output", "final")
+GOOD_TOKENS = ("recovered", "reconstructed", "clean", "beautified", "maximal", "deobf", "output", "final")
 
 
 def rank_output(path: Path) -> tuple[int, int]:
@@ -452,98 +520,137 @@ def pick_primary(before: dict[Path, float], outdir: Path, wanted: Path) -> Path 
 
 
 
+SCAN_LIMIT = 400_000   # chars of input that detection looks at
+
+
 def fingerprint(text: str) -> list[tuple[str, int, str]]:
-    head = text[:200_000]
+    """[(engine key, score, reasons)] ordered best first."""
+    head = text[:SCAN_LIMIT]
     scored: dict[str, tuple[int, list[str]]] = {}
-    low = head.lower()
 
     for e in ENGINES.values():
         score, why = 0, []
-        for pattern, label in e.markers:
-            flags = re.MULTILINE | re.IGNORECASE
-            n = len(re.findall(pattern, head, flags))
+        for rx, label, weight in e.compiled:
+            n = sum(1 for _ in rx.finditer(head))
             if n:
-                score += 3 if label.startswith(("luraph", "77fuscator", "moonsec", "hercules", "ironveil", "prometheus")) else 1
-                score += min(n - 1, 4)
+                # repeats add a little, capped, so a huge file cannot win on volume
+                score += weight + min(n - 1, 4)
                 why.append(f"{label} x{n}" if n > 1 else label)
         if score:
             scored[e.key] = (score, why)
 
-    if "luraph" not in scored and re.search(r"\[\d+\]\s*=\s*(?:bit32|buffer)\.\w+", head):
-        scored.setdefault("ferib", (1, ["VM shape: opcode table over bit32/buffer"]))
-    if "return setmetatable({" in low and "lph" in low:
-        s = scored.get("luraph15", (0, []))
-        scored["luraph15"] = (max(s[0], 2), s[1] + ["LPH marker"])
-    if re.search(r"\[\d{2,3}\]\s*=\s*function\s*\(\s*\w+\s*,\s*\w+\s*\)", head) and len(head) > 20000:
+    def bump(key: str, floor: int, reason: str) -> None:
+        if key not in ENGINES:
+            return
+        s, why = scored.get(key, (0, []))
+        scored[key] = (max(s, floor), why + [reason])
+
+    any_luraph = any(k.startswith("luraph") for k in scored)
+    if not any_luraph and re.search(r"\[\d+\]\s*=\s*(?:bit32|buffer)\.\w+", head):
+        bump("ferib", 1, "VM shape: opcode table over bit32/buffer")
+    if re.search(r"return\s+setmetatable\s*\(\s*\{", head) and re.search(r"\bLPH", head):
+        bump("luraph15", 2, "LPH marker")
+    if len(head) > 20000 and re.search(r"\[\d{2,3}\]\s*=\s*function\s*\(\s*\w+\s*,\s*\w+\s*\)", head):
         for k in ("prometheus", "hercules", "ironveil"):
             if k not in scored:
-                scored[k] = (1, ["generic VM: opcode dispatch table"])
+                bump(k, 1, "generic VM: opcode dispatch table")
 
     out = [(k, v[0], ", ".join(dict.fromkeys(v[1]))) for k, v in scored.items()]
-    out.sort(key=lambda t: (-t[1], AUTO_ORDER.index(t[0]) if t[0] in AUTO_ORDER else 99))
+    out.sort(key=lambda t: (-t[1], prior(t[0])))
     return out
 
 
+def read_source(path: Path) -> str:
+    # latin-1 maps every byte, so signatures over binary noise still line up
+    return path.read_bytes().decode("latin-1")
+
+
+
+def _color_on() -> bool:
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
 
 def _paint(text: str, code: str) -> str:
-    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
-        return text
-    return f"\x1b[{code}m{text}\x1b[0m"
+    return f"\x1b[{code}m{text}\x1b[0m" if _color_on() else text
 
 
-def _box_row(cells: list[str], widths: list[int]) -> str:
-    parts = [f" {c:<{w}} " for c, w in zip(cells, widths)]
-    return "\u2502" + "\u2502".join(parts) + "\u2502"
+def _box_row(cells: list[str], widths: list[int], paint: dict[int, str] | None = None) -> str:
+    parts = []
+    for i, (c, w) in enumerate(zip(cells, widths)):
+        cell = c.ljust(w)
+        if paint and i in paint:
+            cell = _paint(c, paint[i]) + " " * (w - len(c))
+        parts.append(f" {cell} ")
+    return "│" + "│".join(parts) + "│"
 
 
 def _box_rule(widths: list[int], left: str, mid: str, right: str) -> str:
-    return left + mid.join("\u2500" * (w + 2) for w in widths) + right
+    return left + mid.join("─" * (w + 2) for w in widths) + right
 
 
 def render_engines() -> list[str]:
-    order = sorted(ENGINES, key=lambda k: AUTO_ORDER.index(k) if k in AUTO_ORDER else 99)
-    rows = []
-    for key in order:
+    header = ["KEY", "TARGET", "STACK", "STATUS"]
+    rows, oks = [], []
+    for key in sorted(ENGINES, key=prior):
         e = ENGINES[key]
-        ok, status = engine_ready(e)
-        rows.append([e.key, e.target, e.kind, "ready" if ok else "missing",
-                     "yes" if ok else "no", e.notes or "-", ok])
+        ok, why = engine_ready(e)
+        rows.append([e.key, e.target, e.kind, "ready" if ok else why])
+        oks.append(ok)
+    widths = [max(len(r[i]) for r in rows + [header]) for i in range(len(header))]
+    ready, total = sum(oks), len(rows)
 
-    widths = [max(len(r[i]) for r in rows + [["key", "target", "stack", "status", "usable", "notes", True]])
-              for i in range(6)]
-    ready = sum(1 for r in rows if r[6])
-    total = len(rows)
-
-    title = f"MULTI-DEOBFUSCATOR   {total} engines   {ready} ready   {total - ready} missing"
+    title = f"MULTI-DEOBFUSCATOR   {total} engines   {ready} ready   {total - ready} not ready"
     inner = sum(w + 2 for w in widths) + len(widths) - 1
     lines = [
-        "\u250c" + "\u2500" * (inner + 2) + "\u2510",
-        "\u2502 " + title.ljust(inner) + " \u2502",
-        "\u2514" + "\u2500" * (inner + 2) + "\u2518",
-        _box_rule(widths, "\u250c", "\u252c", "\u2510"),
-        _box_row(["KEY", "TARGET", "STACK", "STATUS", "USABLE", "NOTES"], widths),
-        _box_rule(widths, "\u251c", "\u253c", "\u2524"),
+        "┌" + "─" * inner + "┐",
+        "│" + (" " + title).ljust(inner) + "│",
+        _box_rule(widths, "├", "┬", "┤"),
+        _box_row(header, widths),
+        _box_rule(widths, "├", "┼", "┤"),
     ]
-    for key, target, kind, status, usable, notes, ok in rows:
-        painted = _paint(status, "32" if ok else "33")
-        pad = len(status)
-        row = _box_row([key, target, kind, painted, usable, notes], widths + [0])
-        row = row.replace(f" {painted:<{widths[3]}} ", f" {painted}{' ' * (widths[3] - pad)} ")
-        lines.append(row)
-    lines.append(_box_rule(widths, "\u2514", "\u2534", "\u2518"))
+    for row, ok in zip(rows, oks):
+        lines.append(_box_row(row, widths, {3: "32" if ok else "33"}))
+    lines.append(_box_rule(widths, "└", "┴", "┘"))
     lines.append("")
     lines.append(f"  engines : {VENDOR}")
     lines.append(f"  results : {OUTDIR}")
-    lines.append("  ready = usable now   missing = sources absent (docs/ENGINES.md)")
-    if ready == 0:
-        lines.append("  drop each engine into _engines/<key>/ then run: python deob.py setup")
+    if ready < total:
+        lines.append("  missing sources go in _engines/<key>/ (docs/ENGINES.md), then: python deob.py setup")
     return lines
 
 
 def cmd_list(args) -> int:
+    if getattr(args, "json", False):
+        data = []
+        for key in sorted(ENGINES, key=prior):
+            e = ENGINES[key]
+            ok, why = engine_ready(e)
+            data.append({"key": e.key, "name": e.name, "target": e.target, "kind": e.kind,
+                         "ready": ok, "status": why, "notes": e.notes,
+                         "root": str(engine_root(e))})
+        print(json.dumps(data, indent=2))
+        return 0
     for line in render_engines():
         print(line)
     return 0
+
+
+def cmd_doctor(args) -> int:
+    """Toolchain report: what is on PATH, what setup fetched, what each engine lacks."""
+    print(f"python   : {sys.version.split()[0]}  ({PY})")
+    for tool in ("node", "dotnet"):
+        v = tool_version(tool)
+        print(f"{tool:<9}: {v or 'not on PATH'}")
+    exe = LUAU_DIR / f"luau{EXE}"
+    print(f"luau     : {exe if exe.is_file() else 'missing (python deob.py setup)'}")
+    print(f"engines  : {VENDOR} ({'present' if VENDOR.is_dir() else 'missing'})")
+    print()
+    bad = 0
+    for key in sorted(ENGINES, key=prior):
+        ok, why = engine_ready(ENGINES[key])
+        bad += not ok
+        print(f"  {_paint('ok  ', '32') if ok else _paint('miss', '33')}  {key:<14} {why}")
+    return 0 if bad == 0 else 1
 
 
 def cmd_detect(args) -> int:
@@ -551,8 +658,11 @@ def cmd_detect(args) -> int:
     if not src.is_file():
         print(f"no such file: {src}", file=sys.stderr)
         return 2
-    text = src.read_text(encoding="utf-8", errors="replace")
+    text = read_source(src)
     hits = fingerprint(text)
+    if getattr(args, "json", False):
+        print(json.dumps([{"engine": k, "score": s, "why": w} for k, s, w in hits], indent=2))
+        return 0 if hits else 1
     print(f"{src.name}  ({len(text)} bytes, {text.count(chr(10)) + 1} lines)")
     if not hits:
         print("no signature matched - run with --all to brute force")
@@ -562,6 +672,12 @@ def cmd_detect(args) -> int:
         ok, _ = engine_ready(e)
         print(f"  {score:>3}  {key:<14} {e.target:<40} {'ready' if ok else 'not ready'}  [{why}]")
     return 0
+
+
+def _as_text(data) -> str:
+    if not data:
+        return ""
+    return data if isinstance(data, str) else data.decode("utf-8", "replace")
 
 
 def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: bool) -> dict:
@@ -584,18 +700,18 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
 
     for mode, argset in attempts:
         cmd = render_args(e, argset, src.resolve(), wanted, outdir)
-        log_parts.append(f"$ {' '.join(cmd)}")
+        log_parts.append(f"$ {subprocess.list2cmdline(cmd)}")
         try:
             proc = subprocess.run(cmd, cwd=str(engine_root(e)), capture_output=True,
-                                  timeout=timeout, text=True, errors="replace", env=env)
-            code, out, err = proc.returncode, proc.stdout or "", proc.stderr or ""
+                                  timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+            code, out, err = proc.returncode, _as_text(proc.stdout), _as_text(proc.stderr)
         except subprocess.TimeoutExpired as exc:
             code = -9
-            out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-            err = f"timeout after {timeout}s"
-        except Exception as exc:
+            out = _as_text(exc.stdout)
+            err = _as_text(exc.stderr) + f"\ntimeout after {timeout}s"
+        except OSError as exc:
             code, out, err = -1, "", f"{type(exc).__name__}: {exc}"
-        log_parts.append(f"--- {mode} stdout ---\n{out}\n--- {mode} stderr ---\n{err}")
+        log_parts.append(f"--- {mode} exit {code} ---\n--- stdout ---\n{out}\n--- stderr ---\n{err}")
         mode_used = mode
         if code == 0 and pick_primary(before, outdir, wanted) is not None:
             break
@@ -607,13 +723,14 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
 
     primary = pick_primary(before, outdir, wanted)
     files = sorted(p for p in outdir.rglob("*") if p.is_file() and p.name != "_log.txt")
-    produced = primary is not None and primary.stat().st_size > 0
-    tiny = produced and primary.stat().st_size < 64 and src.stat().st_size > 2048
+    size = primary.stat().st_size if primary else 0
+    produced = size > 0
+    # several engines exit 0 with a 15-byte stub on a 200 KB input: that is not a success
+    tiny = produced and size < 64 and src.stat().st_size > 2048
     ok = produced and code == 0 and mode_used == "primary" and not tiny
     status = "ok" if ok else ("partial" if produced else "fail")
     if verbose:
-        tail = (out + err).strip().splitlines()[-6:]
-        for line in tail:
+        for line in (out + err).strip().splitlines()[-6:]:
             print(f"    | {line}")
     return {
         "engine": e.key,
@@ -623,10 +740,14 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
         "mode": mode_used,
         "seconds": round(dt, 2),
         "primary": str(primary) if primary else None,
-        "size": primary.stat().st_size if primary else 0,
+        "size": size,
         "files": [str(p) for p in files],
         "stderr_tail": "\n".join(err.strip().splitlines()[-4:]),
     }
+
+
+STATUS_TAG = {"ok": " ok ", "partial": "part", "fail": "fail"}
+STATUS_COLOR = {"ok": "32", "partial": "33", "fail": "31"}
 
 
 def cmd_run(args) -> int:
@@ -634,65 +755,91 @@ def cmd_run(args) -> int:
     if not src.is_file():
         print(f"no such file: {src}", file=sys.stderr)
         return 2
-    text = src.read_text(encoding="utf-8", errors="replace")
+    text = read_source(src)
 
     if args.engine:
-        keys = []
-        for k in args.engine:
-            if k not in ENGINES:
-                print(f"unknown engine: {k} (see: python deob.py list)", file=sys.stderr)
-                return 2
-            keys.append(k)
+        unknown = [k for k in args.engine if k not in ENGINES]
+        if unknown:
+            print(f"unknown engine: {', '.join(unknown)} (see: python deob.py list)", file=sys.stderr)
+            return 2
+        keys = list(dict.fromkeys(args.engine))
     elif args.all:
         keys = list(AUTO_ORDER)
     else:
         hits = fingerprint(text)
-        keys = [k for k, s, _ in hits if s > 0] or list(AUTO_ORDER)
-        print(f"detected: {', '.join(hits and [f'{k}({s})' for k, s, _ in hits] or ['nothing - brute forcing'])}")
+        if hits:
+            print("detected: " + ", ".join(f"{k}({s})" for k, s, _ in hits))
+            keys = [k for k, _s, _w in hits]
+            if args.fallthrough:
+                keys += [k for k in AUTO_ORDER if k not in keys]   # then the rest of the ladder
+        else:
+            print("detected: nothing - brute forcing")
+            keys = list(AUTO_ORDER)
 
-    tag = hashlib.sha1(str(src.resolve()).encode("utf-8")).hexdigest()[:8]
-    workdir = OUTDIR / f"{src.stem}-{tag}"
+    digest = hashlib.sha1(str(src.resolve()).encode("utf-8")).hexdigest()[:8]
+    workdir = OUTDIR / f"{src.stem}-{digest}"
     workdir.mkdir(parents=True, exist_ok=True)
 
-    results = []
-    for key in keys:
-        e = ENGINES[key]
-        ok, status = engine_ready(e)
-        if not ok:
-            print(f"[skip] {key}: {status}")
-            continue
-        print(f"[run ] {key} -> {e.target}")
-        res = run_engine(e, src, workdir, args.timeout, args.verbose)
-        results.append(res)
-        tag = {"ok": " ok ", "partial": "part", "fail": "fail"}[res["status"]]
-        if res["ok"]:
-            print(f"[{tag}] {key}: {res['size']} bytes in {res['seconds']}s -> {res['primary']}")
-            if not args.all:
-                break
-        elif res["status"] == "partial":
-            print(f"[{tag}] {key}: {res['size']} bytes (exit {res['exit']}, incomplete) "
-                  f"-> {res['primary']}")
-        else:
-            print(f"[{tag}] {key}: exit {res['exit']} in {res['seconds']}s"
-                  + (f" | {res['stderr_tail'].splitlines()[-1]}" if res["stderr_tail"] else ""))
+    results: list[dict] = []
+    skipped: list[str] = []
+    keep_going = args.all or (args.engine and len(keys) > 1)
+    try:
+        for key in keys:
+            e = ENGINES[key]
+            ready, why = engine_ready(e)
+            if not ready:
+                skipped.append(key)
+                if args.verbose or args.engine:
+                    print(f"[skip] {key}: {why}")
+                continue
+            print(f"[run ] {key} -> {e.target}", flush=True)
+            res = run_engine(e, src, workdir, args.timeout, args.verbose)
+            results.append(res)
+            tag = _paint(STATUS_TAG[res["status"]], STATUS_COLOR[res["status"]])
+            if res["ok"]:
+                print(f"[{tag}] {key}: {res['size']} bytes in {res['seconds']}s -> {res['primary']}")
+                if not keep_going:
+                    break
+            elif res["status"] == "partial":
+                print(f"[{tag}] {key}: {res['size']} bytes (exit {res['exit']}, incomplete) "
+                      f"-> {res['primary']}")
+            else:
+                last = res["stderr_tail"].splitlines()[-1] if res["stderr_tail"] else ""
+                print(f"[{tag}] {key}: exit {res['exit']} in {res['seconds']}s"
+                      + (f" | {last[:160]}" if last else ""))
+    except KeyboardInterrupt:
+        print("\ninterrupted - writing what finished so far", file=sys.stderr)
+
+    if skipped and not (args.verbose or args.engine):
+        print(f"[skip] {len(skipped)} engine(s) not ready: {', '.join(skipped)} (python deob.py doctor)")
 
     (workdir / "report.json").write_text(
-        json.dumps({"input": str(src), "results": results}, indent=2), encoding="utf-8")
+        json.dumps({"input": str(src), "workdir": str(workdir), "results": results,
+                    "skipped": skipped}, indent=2), encoding="utf-8")
 
     wins = [r for r in results if r["ok"]]
     usable = wins or [r for r in results if r["status"] == "partial"]
-    if args.out and usable:
-        best = max(usable, key=lambda r: (r["ok"], r["size"]))
-        shutil.copyfile(best["primary"], args.out)
-        print(f"wrote {args.out}  (from {best['engine']}, {best['size']} bytes)")
-    elif wins and not args.all:
-        print(f"result kept at {wins[0]['primary']}")
-    elif args.all:
+
+    if len(results) > 1 and (args.all or not wins):
         print()
-        for r in sorted(results, key=lambda r: (-r["size"], r["engine"])):
+        for r in sorted(results, key=lambda r: (r["status"] != "ok", -r["size"], r["engine"])):
             mark = {"ok": "ok", "partial": "part", "fail": "fail"}[r["status"]]
             print(f"  {mark:<5} {r['engine']:<14} {r['size']:>9} bytes  {r['seconds']:>6}s")
-    return 0 if usable else 1
+        print()
+
+    if usable:
+        best = max(usable, key=lambda r: (r["ok"], r["size"]))
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(best["primary"], args.out)
+            print(f"wrote {args.out}  (from {best['engine']}, {best['size']} bytes"
+                  f"{'' if best['ok'] else ', partial'})")
+        else:
+            print(f"best: {best['engine']} -> {best['primary']}")
+    elif not results:
+        print("no engine could run - see: python deob.py doctor", file=sys.stderr)
+    print(f"report: {workdir / 'report.json'}")
+    return 0 if wins else (3 if usable else 1)
 
 
 def cmd_build(args) -> int:
@@ -756,12 +903,11 @@ def cmd_selftest(args) -> int:
             print(f"[skip] {key}: {status}")
             continue
         res = run_engine(e, sample, workdir, args.timeout, args.verbose)
-        tag = {"ok": " ok ", "partial": "part", "fail": "fail"}[res["status"]]
+        tag = _paint(STATUS_TAG[res["status"]], STATUS_COLOR[res["status"]])
         print(f"[{tag}] {key} on {sample.name}: {res['size']} bytes, {res['seconds']}s"
               + (f" ({res['mode']})" if res["mode"] != "primary" else ""))
         fails += 1 if res["status"] == "fail" else 0
     return 0 if fails == 0 else 1
-
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -773,10 +919,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("list", help="show every engine and whether it is ready")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("doctor", help="check node / dotnet / luau and say what each engine lacks")
+    p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("detect", help="fingerprint an obfuscated file")
     p.add_argument("file")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_detect)
 
     p = sub.add_parser("run", help="deobfuscate")
@@ -784,7 +935,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-e", "--engine", action="append", help="engine key(s), repeatable")
     p.add_argument("--all", action="store_true", help="run every engine, keep every dump")
     p.add_argument("-o", "--out", help="copy the best result here")
-    p.add_argument("--timeout", type=float, default=300.0)
+    p.add_argument("--fallthrough", action="store_true",
+                   help="after the detected engines, try the rest of the ladder too")
+    p.add_argument("--timeout", type=float, default=300.0, help="seconds per engine (default 300)")
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 
@@ -803,7 +956,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
     OUTDIR.mkdir(parents=True, exist_ok=True)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

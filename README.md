@@ -50,10 +50,11 @@ $ deob run suspicious.lua --all
 ## Install
 
 ```bash
-git clone https://github.com/Pajt9whauht283as/MULTI-DEOBFUSCATOR
+git clone https://github.com/broskieking/MULTI-DEOBFUSCATOR
 cd MULTI-DEOBFUSCATOR
 
 python deob.py setup     # fetches the Luau toolchain, builds the .NET engines
+python deob.py doctor    # node / dotnet / luau, and what each engine still lacks
 python deob.py list      # shows every engine and its state
 ```
 
@@ -70,7 +71,7 @@ missing. Requirements:
 | Python 3.10+ | everything | the CLI itself |
 | Node 18+ | Luraph, Prometheus, Ironveil, LuaObfuscator | no npm packages needed |
 | .NET 8 SDK | 77fuscator, Moonsec | engines are compiled on setup |
-| Luau runtime | layered VM engine, Centurion | downloaded automatically by `setup` |
+| Luau runtime | layered VM engine, Centurion | downloaded automatically by `setup` (Windows, Linux, macOS) |
 
 Nothing else. No pip packages, no global installs.
 
@@ -81,16 +82,23 @@ Nothing else. No pip packages, no global installs.
 ```text
 deob <command> [args]
 
-  list                     every engine, its target and whether it is ready
-  detect <file>            fingerprint the file against all engines
+  list [--json]            every engine, its target and whether it is ready
+  doctor                   toolchain check + the exact reason each engine is not ready
+  detect <file> [--json]   fingerprint the file against all engines
   run <file>               detect and deobfuscate
+  run <file> --fallthrough after the detected engines, try the rest of the ladder
   run <file> --all         run every engine, keep every dump
   run <file> -e <engine>   force one engine (repeatable)
   run <file> -o out.lua    copy the best result to a path
+  run <file> --timeout N   seconds per engine (default 300)
   setup                    fetch binaries + build .NET engines
   build                    rebuild the .NET engines only
   selftest                 smoke test each engine on its own samples
 ```
+
+`run` exit codes: `0` at least one engine returned `ok`, `3` only `partial`
+results, `1` nothing usable, `2` bad arguments, `130` interrupted. Ctrl+C during
+a long `--all` still writes `report.json` for the engines that finished.
 
 The `deob.bat` file is a one-line shortcut (`python deob.py %*`) so you can drop
 it on `PATH` and forget the interpreter.
@@ -126,7 +134,6 @@ detected: nothing - brute forcing
 ---
 
 ## Engines
-## Engines
 
 Thirteen engines, one interface. The `key` is what you pass to `-e`.
 
@@ -148,9 +155,12 @@ Thirteen engines, one interface. The `key` is what you pass to `-e`.
 
 `deob list` renders the same inventory live, with readiness per engine:
 
+A not-ready engine shows *why* in the STATUS column (`source missing`,
+`not built`, `node not on PATH`, `luau missing`) instead of a bare "missing".
+
 ```text
 +--------------------------------------------------------------+
-| MULTI-DEOBFUSCATOR   13 engines   13 ready   0 missing       |
+| MULTI-DEOBFUSCATOR   13 engines   13 ready   0 not ready     |
 +--------------------------------------------------------------+
 +---------------+----------------------------------+--------+---------+
 | KEY           | TARGET                           | STACK  | STATUS  |
@@ -198,14 +208,17 @@ the log before you trust the dump.
 Detection is static and cheap — no execution, no network:
 
 1. every engine carries a set of markers: banners, blob headers, VM shapes,
-   opcode-table signatures;
-2. each marker hit scores the engine, with weighted hits for hard signatures
-   (a Luraph banner is worth more than a generic dispatch table);
+   opcode-table signatures — each with an explicit weight (`HARD` = 3 for a
+   signature only that obfuscator produces, 1 for a structural guess);
+2. each marker hit scores the engine; repeats add a little, capped, so a huge
+   file cannot win on volume;
 3. candidates are ordered by score, then by prior;
 4. `run` walks the ordered list and stops at the first `ok`; `--all` keeps going
    and prints the size table so you can compare engines yourself.
 
 No signature matched? It brute-forces the whole ladder instead of giving up.
+Matched but every candidate failed? Add `--fallthrough` to keep going down the
+ladder.
 
 ---
 
@@ -214,7 +227,9 @@ No signature matched? It brute-forces the whole ladder instead of giving up.
 ```
 deob.py            engine registry, detection, dispatch, result ranking
 deob_live.py       layered-VM engine: instrumented replay in real Luau
-tools/             helpers for generated sources (function/block extraction)
+luatok.py          shared Lua/Luau lexer (long strings, long comments, numbers)
+tools/             helpers for generated sources (function/literal extraction)
+tests/             stdlib unittest suite, run in CI on Windows/Linux/macOS
 _engines/          engine sources, one directory per key
 _build/            compiled .NET engines
 _tools/luau/       luau.exe / luau-compile.exe / luau-ast.exe
@@ -261,6 +276,18 @@ output    : out_live/target
 | engine exits non-zero with "not <obfuscator>" | wrong engine for that file — trust `deob detect`, or use `--all` |
 | output is 0 bytes but exit 0 | the engine failed silently; that is what `part` is for — read `_log.txt` |
 | a run hangs | pass `--timeout 120`; heavy devirtualisers legitimately take minutes |
+| not sure what is missing | `python deob.py doctor` |
+
+---
+
+## Development
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+No dependencies. The end-to-end `layered` test runs when `_tools/luau` exists
+(`python deob.py setup`) and is skipped otherwise.
 
 ---
 
@@ -273,8 +300,8 @@ engine request** and tell us which one you want next.
 
 | what happened | where it goes |
 |---|---|
-| engine fails, output is garbage, CLI misbehaves | [Bug report](https://github.com/Pajt9whauht283as/MULTI-DEOBFUSCATOR/issues/new?template=bug_report.yml) |
-| you want a new obfuscator supported | [Engine request](https://github.com/Pajt9whauht283as/MULTI-DEOBFUSCATOR/issues/new?template=engine_request.yml) |
+| engine fails, output is garbage, CLI misbehaves | [Bug report](https://github.com/broskieking/MULTI-DEOBFUSCATOR/issues/new?template=bug_report.yml) |
+| you want a new obfuscator supported | [Engine request](https://github.com/broskieking/MULTI-DEOBFUSCATOR/issues/new?template=engine_request.yml) |
 | protection not detected at all | Bug report + the sample, that is enough |
 | quick question, custom build | [Discord](https://discord.gg/Nkkq33F8GY), DM `broskie_king.` |
 

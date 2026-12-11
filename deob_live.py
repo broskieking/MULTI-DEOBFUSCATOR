@@ -9,11 +9,12 @@ guessing the cipher this executes the loader and records what it decrypts.
 
 How it works
 ------------
-1. every `local function NAME(...)` definition in the target gets a thin wrapper
-   that records each return value (the decryptors, pool builders and blob
-   decoders all return the plaintext they produced);
-2. the target is replayed inside `local function __replay()` in a real LuaU
-   runtime (luau.exe), so `buffer`, `bit32` and the stream ciphers behave exactly
+1. every call to a locally defined function whose first argument is a long
+   string literal -- `dec("<cipher>", seed)` -- is wrapped in a recorder, so
+   the plaintext the decryptors, pool builders and blob decoders return is
+   captured without reversing them;
+2. the target is replayed inside `local function __replay(...)` in a real LuaU
+   runtime (luau), so `buffer`, `bit32` and the stream ciphers behave exactly
    as they do in Roblox;
 3. the replay stops at the first thing that needs a real Roblox API -- and by
    then the loader has already handed us its constants;
@@ -30,83 +31,44 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 HOME = Path(__file__).resolve().parent
-LUAU = Path(os.environ.get("LUAU") or (HOME / "_tools" / "luau" / "luau.exe"))
+sys.path.insert(0, str(HOME))
+from luatok import block_spans, paren_end, tokens  # noqa: E402
 
-OPENERS = {"function", "if", "do", "repeat"}
-CLOSERS = {"end", "until"}
-
-
-
-def tokens(src: str, start: int = 0):
-    i, n = start, len(src)
-    while i < n:
-        c = src[i]
-        if c in "\"'":
-            q = c
-            j = i + 1
-            while j < n:
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == q:
-                    break
-                j += 1
-            yield "string", src[i:j + 1], i, j + 1
-            i = j + 1
-            continue
-        if c == "-" and src.startswith("--", i):
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            yield "comment", "", i, j
-            i = j + 1
-            continue
-        if c.isalpha() or c == "_":
-            j = i
-            while j < n and (src[j].isalnum() or src[j] == "_"):
-                j += 1
-            yield "word", src[i:j], i, j
-            i = j
-            continue
-        if c.isdigit():
-            j = i
-            while j < n and (src[j].isalnum() or src[j] in "._"):
-                j += 1
-            yield "number", src[i:j], i, j
-            i = j
-            continue
-        yield "punct", c, i, i + 1
-        i += 1
+EXE = ".exe" if os.name == "nt" else ""
+# Source files are handled as latin-1 end to end: every byte maps to one char,
+# so ciphertext literals with raw high bytes reach luau unchanged.
+SRC_ENCODING = "latin-1"
 
 
-def block_end(src: str, open_pos: int) -> int:
-    """Offset just past the block that starts at open_pos."""
-    depth = 0
-    for kind, text, _s, e in tokens(src, open_pos):
-        if kind != "word":
-            continue
-        if text in OPENERS:
-            depth += 1
-        elif text in CLOSERS:
-            depth -= 1
-            if depth == 0:
-                return e
-    return -1
+def luau_path() -> Path:
+    env = os.environ.get("LUAU")
+    if env:
+        return Path(env)
+    local = HOME / "_tools" / "luau" / f"luau{EXE}"
+    if local.is_file():
+        return local
+    found = shutil.which("luau")
+    return Path(found) if found else local
 
 
 def find_local_functions(src: str) -> list[tuple[str, int, int]]:
-    """(name, start, end) for every `local function NAME(` definition."""
+    """(name, start, end) for every `local function NAME(` definition outside strings/comments."""
+    toks = [t for t in tokens(src) if t[0] != "comment"]
+    spans = block_spans(toks)
     out = []
-    for m in re.finditer(r"local\s+function\s+(\w+)\s*\(", src):
-        end = block_end(src, m.start())
-        if end > 0:
-            out.append((m.group(1), m.start(), end))
+    for i in range(len(toks) - 2):
+        a, b, c = toks[i], toks[i + 1], toks[i + 2]
+        if a[:2] == ("word", "local") and b[:2] == ("word", "function") and c[0] == "word":
+            end = spans.get(b[2], -1)
+            if end > 0:
+                out.append((c[1], a[2], end))
     return out
-
 
 
 PRELUDE = r"""
@@ -117,7 +79,7 @@ local function __hex(s)
   return table.concat(t)
 end
 local __seen = {}
-local __CAP = 900000   -- hex chars; enough for the largest payload in these builds
+local __CAP = 900000   -- bytes per value; enough for the largest payload in these builds
 local function __dump(name, v)
   local tv = type(v)
   local key
@@ -131,7 +93,7 @@ local function __dump(name, v)
     key = name .. ":" .. n
     if __seen[key] then return end
     __seen[key] = true
-    print(string.format("@@V %s buffer %d %s", name, n, __hex(__realbuf.readstring(v, 0, n))))
+    print(string.format("@@V %s buffer %d %s", name, n, __hex(__realbuf.readstring(v, 0, math.min(n, __CAP)))))
   elseif tv == "table" then
     local n = 0
     for _ in pairs(v) do n += 1 end
@@ -219,71 +181,36 @@ local time = function() return 0 end
 """
 
 
-def call_end(src: str, open_paren: int) -> int:
-    """Offset just past the ')' that closes the '(' at open_paren."""
-    depth = 0
-    i = open_paren
-    n = len(src)
-    while i < n:
-        c = src[i]
-        if c in "\"'":
-            q = c
-            i += 1
-            while i < n:
-                if src[i] == "\\":
-                    i += 2
-                    continue
-                if src[i] == q:
-                    break
-                i += 1
-            i += 1
-            continue
-        if c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return -1
+MIN_LITERAL = 8   # shorter first arguments are not worth recording as ciphertext
 
 
 def wrap_decryptor_calls(src: str) -> tuple[str, int]:
     """Turn `dec("<cipher>", seed)` into `__rec("dec", dec("<cipher>", seed))`.
 
-    Only calls whose callee is a locally defined function and whose first
-    argument is a string literal long enough to be a ciphertext are touched.
+    Only plain calls (not `a.dec(` / `a:dec(`) to a locally defined function
+    whose first argument is a string literal long enough to be a ciphertext are
+    touched. Strings and comments are lexed, never matched by accident.
     Outermost calls win, so a decryptor that feeds a decoder is recorded once
     with its final value.
     """
-    defined = {m.group(1) for m in re.finditer(r"local\s+function\s+(\w+)\s*\(", src)}
+    toks = [t for t in tokens(src) if t[0] != "comment"]
+    defined = {name for name, _s, _e in find_local_functions(src)}
     spans: list[tuple[int, int, str]] = []
-    for m in re.finditer(r"\b(\w+)\s*\(", src):
-        name = m.group(1)
-        if name not in defined:
+    for i in range(len(toks) - 2):
+        kind, name, start, _ = toks[i]
+        if kind != "word" or name not in defined:
             continue
-        open_paren = m.end() - 1
-        j = open_paren + 1
-        while j < len(src) and src[j] in " \t\n":
-            j += 1
-        if j >= len(src) or src[j] not in "\"'":
+        if i and toks[i - 1][1] in (".", ":", "function"):
             continue
-        q = src[j]
-        k = j + 1
-        while k < len(src):
-            if src[k] == "\\":
-                k += 2
-                continue
-            if src[k] == q:
-                break
-            k += 1
-        literal_len = k - j - 1
-        if literal_len < 8:
+        if toks[i + 1][1] != "(" or toks[i + 2][0] != "string":
             continue
-        end = call_end(src, open_paren)
-        if end < 0:
+        lit = toks[i + 2][1]
+        body = lit[1:-1] if lit[0] in "\"'`" else lit
+        if len(body) < MIN_LITERAL:
             continue
-        spans.append((m.start(), end, name))
+        end = paren_end(src, toks[i + 1][2])
+        if end > 0:
+            spans.append((start, end, name))
 
     spans.sort()
     outer: list[tuple[int, int, str]] = []
@@ -292,36 +219,76 @@ def wrap_decryptor_calls(src: str) -> tuple[str, int]:
             continue
         outer.append((start, end, name))
 
-    out = []
-    cursor = 0
+    out, cursor = [], 0
     for start, end, name in outer:
         out.append(src[cursor:start])
-        out.append(f'__rec({name!r}, ' + src[start:end] + ")")
+        out.append(f'__rec("{name}", ' + src[start:end] + ")")
         cursor = end
     out.append(src[cursor:])
     return "".join(out), len(outer)
 
 
 def build_harness(src: str, stubs: bool) -> tuple[str, int]:
+    """Instrumented source: prelude, optional stubs, target inside a pcall'd function.
+
+    The target usually ends in `return ...`, so nothing may follow it at top
+    level; wrapping it in a function body keeps that legal and lets the replay
+    report the error that stopped it.
+    """
+    if src.startswith("#"):
+        src = "--" + src                      # shebang line
     wrapped, count = wrap_decryptor_calls(src)
     parts = [PRELUDE]
     if stubs:
         parts.append(STUBS)
-    parts.append(wrapped)
+    parts.append("local function __replay(...)\n" + wrapped + "\nend")
+    parts.append("local __ok, __err = pcall(__replay)\n"
+                 'if not __ok then print("@@ERR " .. (string.gsub(tostring(__err), "\\n", " "))) end')
     return "\n".join(parts), count
 
 
 def run_luau(code: str, path: Path, timeout: float) -> tuple[int, str, str]:
-    path.write_text(code, encoding="utf-8", newline="\n")
+    path.write_text(code, encoding=SRC_ENCODING, errors="replace", newline="\n")
     try:
-        proc = subprocess.run([str(LUAU), str(path)], capture_output=True, text=True,
-                              errors="replace", timeout=timeout)
-        return proc.returncode, proc.stdout or "", proc.stderr or ""
+        proc = subprocess.run([str(luau_path()), str(path)], capture_output=True,
+                              timeout=timeout)
+        return proc.returncode, _text(proc.stdout), _text(proc.stderr)
     except subprocess.TimeoutExpired as exc:
-        out = exc.stdout if isinstance(exc.stdout, str) else ""
-        err = exc.stderr if isinstance(exc.stderr, str) else ""
-        return -9, out or "", (err or "") + f"\n[timeout after {timeout}s]"
+        return -9, _text(exc.stdout), _text(exc.stderr) + f"\n[timeout after {timeout}s]"
 
+
+def _text(data) -> str:
+    if not data:
+        return ""
+    return data if isinstance(data, str) else data.decode("utf-8", "replace")
+
+
+def decode_text(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+_LUA_ESC = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def lua_quote(text: str) -> str:
+    """A double-quoted Lua literal that round-trips any text."""
+    out = []
+    for ch in text:
+        if ch in _LUA_ESC:
+            out.append(_LUA_ESC[ch])
+        elif ord(ch) < 32 or ord(ch) == 127:
+            out.append(f"\\{ord(ch):03d}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def oneline(text: str) -> str:
+    return (text.replace("\\", "\\\\").replace("\n", "\\n")
+            .replace("\r", "\\r").replace("\t", "\\t"))
 
 
 PRINTABLE = set(range(32, 127)) | {9, 10, 13}
@@ -332,31 +299,67 @@ def printable_ratio(data: bytes) -> float:
 
 
 def looks_bytecode(data: bytes) -> bool:
-    return data[:4] in (b"\x1bLua", b"\x1bLuaT") or data[:4] == b"LUAU" or \
-        re.match(rb"^[\x00-\x08\x0b\x0c\x0e-\x1f]{2}", data[:2]) is not None and printable_ratio(data) < 0.2
+    if data[:4] == b"\x1bLua":                       # PUC Lua 5.x
+        return True
+    if len(data) > 8 and 3 <= data[0] <= 6 and printable_ratio(data) < 0.5:
+        return True                                  # Luau: version byte, then tables
+    return len(data) > 2 and data[0] < 9 and data[1] < 32 and printable_ratio(data) < 0.2
+
+
+def parse_values(stdout: str) -> tuple[list[tuple[str, str, bytes]], str]:
+    values: list[tuple[str, str, bytes]] = []
+    error = ""
+    for line in stdout.splitlines():
+        if line.startswith("@@V "):
+            parts = line.split(" ", 3)
+            if len(parts) < 4:
+                continue
+            name, kind, payload = parts[1], parts[2], parts[3]
+            if kind in ("string", "buffer"):
+                _size, _, hexs = payload.partition(" ")
+                try:
+                    values.append((name, kind, bytes.fromhex(hexs)))
+                except ValueError:
+                    pass
+            elif kind in ("table", "value"):
+                values.append((name, kind, payload.encode("utf-8", "replace")))
+        elif line.startswith("@@ERR "):
+            error = line[6:]
+    return values, error
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="deob_live", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file")
     ap.add_argument("--out", default=str(HOME / "out_live"))
+    ap.add_argument("--flat", action="store_true",
+                    help="write straight into --out instead of --out/<stem>")
     ap.add_argument("--stubs", action="store_true",
                     help="keep the replay alive past Roblox API calls")
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--no-blobs", action="store_true", help="skip binary payload dumps")
+    ap.add_argument("--keep-harness", action="store_true",
+                    help="keep the generated .luau harness in work/")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
-    if not LUAU.is_file():
-        print(f"luau runtime not found at {LUAU}\n"
-              f"run `python deob.py setup` once, or point the LUAU env var at luau.exe",
+    luau = luau_path()
+    if not luau.is_file():
+        print(f"luau runtime not found at {luau}\n"
+              "run `python deob.py setup` once, or point the LUAU env var at the luau binary",
               file=sys.stderr)
         return 3
 
     src_path = Path(args.file)
-    src = src_path.read_text(encoding="utf-8", errors="replace")
-    outdir = Path(args.out) / src_path.stem
+    if not src_path.is_file():
+        print(f"no such file: {src_path}", file=sys.stderr)
+        return 2
+    src = src_path.read_text(encoding=SRC_ENCODING)
+    outdir = Path(args.out) if args.flat else Path(args.out) / src_path.stem
     outdir.mkdir(parents=True, exist_ok=True)
 
     funcs = find_local_functions(src)
@@ -367,45 +370,25 @@ def main(argv: list[str] | None = None) -> int:
     code, wrapped = build_harness(src, args.stubs)
     work = HOME / "work"
     work.mkdir(exist_ok=True)
-    harness = work / f"_live_{src_path.stem}.luau"
-    rc, stdout, stderr = run_luau(code, harness, args.timeout)
+    harness = work / f"_live_{src_path.stem}_{os.getpid()}.luau"
+    try:
+        rc, stdout, stderr = run_luau(code, harness, args.timeout)
+    finally:
+        if not args.keep_harness:
+            harness.unlink(missing_ok=True)
 
-    values: list[tuple[str, str, bytes]] = []
-    error = ""
-    for line in stdout.splitlines():
-        if line.startswith("@@V "):
-            parts = line.split(" ", 3)
-            if len(parts) < 4:
-                continue
-            name, kind, payload = parts[1], parts[2], parts[3]
-            if kind == "string":
-                _size, _, hexs = payload.partition(" ")
-                try:
-                    values.append((name, "string", bytes.fromhex(hexs)))
-                except ValueError:
-                    pass
-            elif kind == "buffer":
-                _size, _, hexs = payload.partition(" ")
-                try:
-                    values.append((name, "buffer", bytes.fromhex(hexs)))
-                except ValueError:
-                    pass
-            elif kind == "table":
-                values.append((name, "table", payload.encode()))
-            elif kind == "value":
-                values.append((name, "value", payload.encode("utf-8", "replace")))
-        elif line.startswith("@@ERR "):
-            error = line[6:]
+    values, error = parse_values(stdout)
     if not error:
         error = "\n".join(stderr.strip().splitlines()[:4])
 
-    strings = [(n, d) for n, k, d in values if k == "string" and len(d) >= 2]
-    blobs = [(n, d) for n, d in strings if len(d) >= 48 and printable_ratio(d) < 0.8]
-    plain = [(n, d) for n, d in strings if (n, d) not in blobs]
+    strings = [(n, d) for n, k, d in values if k in ("string", "buffer") and len(d) >= 2]
+    is_blob = [len(d) >= 48 and printable_ratio(d) < 0.8 for _n, d in strings]
+    blobs = [s for s, b in zip(strings, is_blob) if b]
+    plain = [s for s, b in zip(strings, is_blob) if not b]
 
-    (outdir / "blobs").mkdir(exist_ok=True)
     manifest = []
-    if not args.no_blobs:
+    if not args.no_blobs and blobs:
+        (outdir / "blobs").mkdir(exist_ok=True)
         for i, (name, data) in enumerate(blobs):
             safe = re.sub(r"\W+", "_", name) or "blob"
             path = outdir / "blobs" / f"{i:03d}_{safe}.bin"
@@ -415,27 +398,24 @@ def main(argv: list[str] | None = None) -> int:
                              "bytecode": looks_bytecode(data), "head": data[:48].hex(" ")})
 
     seen: set[bytes] = set()
-    lines: list[str] = []
+    recovered: list[tuple[str, str]] = []
     for name, data in plain:
         if data in seen:
             continue
         seen.add(data)
-        lines.append(f"{name}\t{data.decode('latin-1')}")
+        recovered.append((name, decode_text(data)))
 
-    (outdir / "strings.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    quoted = []
-    for i, line in enumerate(lines, 1):
-        text = line.split("\t", 1)[1] if "\t" in line else line
-        safe = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
-        quoted.append(f'  [{i}] = "{safe}",')
+    (outdir / "strings.txt").write_text(
+        "".join(f"{n}\t{oneline(t)}\n" for n, t in recovered), encoding="utf-8")
     (outdir / "recovered_strings.lua").write_text(
         f"-- deob_live: plaintext recovered from {src_path.name}\n"
         "-- every entry is a string the loader decrypted at load time\n"
-        "return {\n" + "\n".join(quoted) + "\n}\n",
+        "return {\n"
+        + "".join(f"  [{i}] = {lua_quote(t)}, -- {n}\n" for i, (n, t) in enumerate(recovered, 1))
+        + "}\n",
         encoding="utf-8")
     (outdir / "values.txt").write_text(
-        "\n".join(f"{n}\t{k}\t{len(d)}\t{d.decode('latin-1')[:120]!r}" for n, k, d in values) + "\n",
+        "".join(f"{n}\t{k}\t{len(d)}\t{decode_text(d)[:120]!r}\n" for n, k, d in values),
         encoding="utf-8")
     (outdir / "blobs.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -445,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         "hooks": len(funcs),
         "recorded_calls": wrapped,
         "values": len(values),
-        "strings": len(lines),
+        "strings": len(recovered),
         "blobs": len(manifest),
         "stubs": args.stubs,
         "exit": rc,
@@ -457,22 +437,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"file      : {src_path}")
         print(f"functions : {len(funcs)} defined, {wrapped} calls recorded")
         print(f"values    : {len(values)}")
-        print(f"strings   : {len(lines)} unique plaintext")
+        print(f"strings   : {len(recovered)} unique plaintext")
         print(f"blobs     : {len(manifest)} binary payloads")
         if error:
             print(f"stopped   : {error.splitlines()[0][:140]}")
         print(f"output    : {outdir}")
-        print()
-        print("plaintext recovered:")
-        for line in lines[:40]:
-            print("   ", line[:120])
+        if recovered:
+            print()
+            print("plaintext recovered:")
+            for name, text in recovered[:40]:
+                print(f"    {name}\t{oneline(text)[:110]}")
         if manifest:
             print()
             print("binary payloads:")
             for m in manifest[:10]:
                 flag = "bytecode" if m["bytecode"] else "binary  "
                 print(f"    {m['file']:<34} {m['size']:>8}B {flag} {m['head'][:40]}")
-    return 0
+    # 4 = it ran but nothing came out; deob.py must not report that as `ok`
+    return 0 if (recovered or manifest) else 4
 
 
 if __name__ == "__main__":

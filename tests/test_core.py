@@ -1,0 +1,216 @@
+"""Stdlib-only tests: python -m unittest discover -s tests"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import deob  # noqa: E402
+import deob_live  # noqa: E402
+from luatok import block_end, paren_end, tokens  # noqa: E402
+from tools.extract_payload import find_call_literal, find_function  # noqa: E402
+
+
+class LexerTests(unittest.TestCase):
+    def test_long_comment_hides_keywords(self):
+        src = "local function f() --[[ end end ]] return 1 end tail"
+        self.assertEqual(src[:block_end(src, 6)], src[:src.index(" tail")])
+
+    def test_long_string_with_level(self):
+        src = 'x = [==[ a ]] "end" ]==] y'
+        kinds = [(k, t) for k, t, _s, _e in tokens(src)]
+        self.assertIn(("string", '[==[ a ]] "end" ]==]'), kinds)
+        self.assertEqual(kinds[-1], ("word", "y"))
+
+    def test_index_bracket_is_not_long_string(self):
+        kinds = [t for _k, t, _s, _e in tokens("a[b[1]]")]
+        self.assertEqual(kinds, ["a", "[", "b", "[", "1", "]", "]"])
+
+    def test_numbers_with_exponents(self):
+        nums = [t for k, t, _s, _e in tokens("1e-5 0x1p+4 0xFFe-1 .5") if k == "number"]
+        self.assertEqual(nums, ["1e-5", "0x1p+4", "0xFFe", "1", ".5"])
+
+    def test_paren_end_skips_strings(self):
+        src = 'f("(", ")", g(1)) rest'
+        self.assertEqual(src[:paren_end(src, 1)], 'f("(", ")", g(1))')
+
+    def test_escaped_quote(self):
+        toks = list(tokens(r'"a\"b" c'))
+        self.assertEqual(toks[0][1], r'"a\"b"')
+
+
+class LiveTests(unittest.TestCase):
+    SRC = textwrap.dedent('''\
+        local s = "dec(\\"aaaaaaaaaaaa\\")"
+        --[[ dec("bbbbbbbbbbbbbbbb") ]]
+        local function dec(x, k) return x end
+        local o = { dec = dec }
+        local a = dec("cccccccccccc", 1)
+        local b = o.dec("dddddddddddd", 1)
+        local c = o:dec("eeeeeeeeeeee")
+        local d = dec("short", 1)
+        local e = dec(dec("ffffffffffff", 1), 2)
+        return a
+        ''')
+
+    def test_only_real_plain_calls_are_wrapped(self):
+        out, n = deob_live.wrap_decryptor_calls(self.SRC)
+        self.assertEqual(n, 2)
+        self.assertIn('__rec("dec", dec("cccccccccccc", 1))', out)
+        self.assertIn('o.dec("dddddddddddd", 1)', out)
+        self.assertNotIn("o.__rec", out)
+        self.assertIn('"dec(\\"aaaaaaaaaaaa\\")"', out)
+
+    def test_local_functions_ignore_comments(self):
+        names = [n for n, _s, _e in deob_live.find_local_functions(
+            "--[[ local function fake() end ]]\nlocal function real() end")]
+        self.assertEqual(names, ["real"])
+
+    def test_lua_quote_roundtrip_is_ascii_safe(self):
+        q = deob_live.lua_quote('a"b\\c\n\x00\x7f')
+        self.assertEqual(q, '"a\\"b\\\\c\\n\\000\\127"')
+
+    def test_harness_wraps_in_pcall(self):
+        code, _ = deob_live.build_harness("return 1", stubs=False)
+        self.assertIn("local function __replay(...)\nreturn 1\nend", code)
+        self.assertIn("pcall(__replay)", code)
+
+    def test_bytecode_sniff(self):
+        self.assertTrue(deob_live.looks_bytecode(b"\x1bLuaQ\x00\x01\x04"))
+        self.assertFalse(deob_live.looks_bytecode(b"hello world, plain text here"))
+
+    def test_parse_values(self):
+        values, err = deob_live.parse_values("@@V dec string 2 6869\n@@ERR boom\nnoise")
+        self.assertEqual(values, [("dec", "string", b"hi")])
+        self.assertEqual(err, "boom")
+
+    @unittest.skipUnless(deob_live.luau_path().is_file(), "luau not installed")
+    def test_end_to_end(self):
+        src = textwrap.dedent('''\
+            local function dec(s, k)
+              local t = {}
+              for i = 1, #s do t[i] = string.char(bit32.bxor(string.byte(s, i), k)) end
+              return table.concat(t)
+            end
+            local x = dec("''' + "".join(f"\\{b ^ 5}" for b in b"HttpService") + '''", 5)
+            return game:GetService(x)
+            ''')
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "t.lua"
+            p.write_text(src, encoding="latin-1")
+            rc = deob_live.main([str(p), "--out", d, "--flat", "--quiet"])
+            self.assertEqual(rc, 0)
+            self.assertIn("HttpService", (Path(d) / "strings.txt").read_text(encoding="utf-8"))
+            self.assertIn("GetService", (Path(d) / "report.json").read_text(encoding="utf-8"))
+
+
+class ExtractTests(unittest.TestCase):
+    def test_find_function_and_literal(self):
+        src = "x() local function foo(a) if a then end end\nfoo([[long]]) foo('q')"
+        start, end = find_function(src, "foo")
+        self.assertTrue(src[start:end].startswith("local function foo"))
+        self.assertTrue(src[start:end].endswith("end end"))
+        self.assertEqual(find_call_literal(src, "foo", 0)[0], "long")
+        self.assertEqual(find_call_literal(src, "foo", 1)[0], "q")
+
+
+class DetectTests(unittest.TestCase):
+    def test_banner_wins(self):
+        hits = deob.fingerprint("-- This file was protected using Luraph Obfuscator v15.1\nreturn 1")
+        self.assertEqual(hits[0][0], "luraph15")
+
+    def test_opcode_table_hint_reaches_ferib(self):
+        hits = deob.fingerprint("local t = { [1] = bit32.bxor, [2] = bit32.band }")
+        self.assertIn("ferib", [k for k, _s, _w in hits])
+
+    def test_nothing(self):
+        self.assertEqual(deob.fingerprint("print('hi')"), [])
+
+    def test_every_engine_has_a_prior(self):
+        self.assertEqual(sorted(deob.AUTO_ORDER), sorted(deob.ENGINES))
+
+    def test_marker_weights(self):
+        e = deob.ENGINES["moonsec"]
+        self.assertTrue(all(w == deob.HARD for _rx, _l, w in e.compiled))
+
+
+class RunnerTests(unittest.TestCase):
+    """Drive run_engine with throwaway python engines."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.src = self.tmp / "in.lua"
+        self.src.write_text("x" * 4096, encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def engine(self, body: str, **kw) -> deob.Engine:
+        script = self.tmp / "eng.py"
+        script.write_text(textwrap.dedent(body), encoding="utf-8")
+        return deob.Engine(key="t", name="t", target="t", kind="py", root=str(self.tmp),
+                           entry="eng.py", args=["{in}", "{out}"], **kw)
+
+    def run_it(self, e, timeout=30):
+        # root is absolute, so VENDOR / root resolves to the temp dir
+        return deob.run_engine(e, self.src, self.tmp / "work", timeout, False)
+
+    def test_ok(self):
+        r = self.run_it(self.engine("import sys; open(sys.argv[2], 'w').write('-- clean\\n' * 20)"))
+        self.assertEqual(r["status"], "ok")
+
+    def test_tiny_stub_is_partial(self):
+        r = self.run_it(self.engine("import sys; open(sys.argv[2], 'w').write('x')"))
+        self.assertEqual(r["status"], "partial")
+
+    def test_nonzero_exit_is_partial(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write('y' * 500); sys.exit(1)"))
+        self.assertEqual(r["status"], "partial")
+
+    def test_no_output_is_fail(self):
+        r = self.run_it(self.engine("import sys; sys.stderr.write('nope'); sys.exit(2)"))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("nope", r["stderr_tail"])
+
+    def test_fallback_is_never_ok(self):
+        e = self.engine("import sys\n"
+                        "if '--fb' in sys.argv: open(sys.argv[2], 'w').write('z' * 500)\n"
+                        "else: sys.exit(1)\n",
+                        fallback_args=["{in}", "{out}", "--fb"])
+        r = self.run_it(e)
+        self.assertEqual((r["status"], r["mode"]), ("partial", "fallback"))
+
+    def test_timeout(self):
+        r = self.run_it(self.engine("import time; time.sleep(30)"), timeout=1)
+        self.assertEqual((r["status"], r["exit"]), ("fail", -9))
+
+
+class CliTests(unittest.TestCase):
+    def cli(self, *args):
+        return subprocess.run([sys.executable, str(ROOT / "deob.py"), *args],
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_list_json(self):
+        import json
+        r = self.cli("list", "--json")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(len(json.loads(r.stdout)), len(deob.ENGINES))
+
+    def test_unknown_engine(self):
+        r = self.cli("run", __file__, "-e", "nope")
+        self.assertEqual(r.returncode, 2)
+
+    def test_missing_file(self):
+        self.assertEqual(self.cli("detect", "does-not-exist.lua").returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
