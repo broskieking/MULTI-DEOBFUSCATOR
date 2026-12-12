@@ -1,0 +1,13 @@
+diff --git a/a/luaobfuscator/deobf.js b/b/luaobfuscator/deobf.js
+index c3b53fa..8d34638 100644
+--- a/a/luaobfuscator/deobf.js
++++ b/b/luaobfuscator/deobf.js
+@@ -10,7 +10,7 @@ const ANSI = {
+   cyan: '\x1b[36m',
+ };
+ 
+-const OUT_HDR = '-- Deоbfuѕсаtеԁ by LeakD | discord.gg/qteAQmfJmP\n\n';
++const OUT_HDR = '-- Deobfuscated by VantaTools | discord.gg/UgJVasDnWE\n\n';
+ 
+ function withHdr(code) {
+   return OUT_HDR + String(code || '').replace(/^\uFEFF/, '');

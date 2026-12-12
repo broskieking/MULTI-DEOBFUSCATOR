@@ -764,7 +764,9 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
 # incomplete. Any of these turns an `ok` into `partial`.
 DEGRADED_LOG = [
     (r"run status:\s*script error", "replay hit a script error"),
-    (r"trace-assisted|trace-only|--trace-fallback", "trace fallback, not a full lift"),
+    (r"run status:\s*aborted", "replay aborted (endless loop / budget)"),
+    (r"trace-assisted|trace-only|--trace-fallback|writing behaviou?r trace",
+     "trace fallback, not a full lift"),
     (r"resolved to bootstrap|runtime scaffolding", "lifted the loader, not the payload"),
     (r"unresolved VM state", "unresolved VM states"),
     (r"\b(\d+) unlifted blocks", "unlifted blocks"),
@@ -911,10 +913,52 @@ def cmd_build(args) -> int:
     return rc
 
 
+PATCH_DIR = HOME / "patches"
+# (engine key, patch file, leading path components to strip). Each patch fixes
+# a bug found on real samples in a vendored engine; see patches/README.md.
+PATCHES = [
+    ("luraph15", "luraph15.patch", 2),
+    ("luaobfuscator", "luaobfuscator-watermark.patch", 3),
+    ("ironveil", "ironveil-watermark.patch", 3),
+]
+
+
+def apply_patch(e: Engine, patch: Path, strip: int) -> tuple[str, str]:
+    """('applied' | 'already' | 'skip' | 'conflict', detail). Idempotent."""
+    root = engine_root(e)
+    if not root.is_dir():
+        return "skip", "engine sources not present"
+    if shutil.which("git") is None:
+        return "skip", "git not on PATH (needed for git apply)"
+
+    def git_apply(*extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "apply", f"-p{strip}", *extra, str(patch)], cwd=str(root),
+                              capture_output=True, text=True, errors="replace")
+
+    if git_apply("--reverse", "--check").returncode == 0:
+        return "already", patch.name
+    if git_apply("--check").returncode != 0:
+        return "conflict", git_apply("--check").stderr.strip().splitlines()[0][:160]
+    r = git_apply()
+    return ("applied", patch.name) if r.returncode == 0 else ("conflict", r.stderr.strip()[:160])
+
+
+def cmd_patch(args) -> int:
+    rc = 0
+    for key, name, strip in PATCHES:
+        state, detail = apply_patch(ENGINES[key], PATCH_DIR / name, strip)
+        tag = {"applied": " ok ", "already": " ok ", "skip": "skip", "conflict": "fail"}[state]
+        print(f"[{tag}] {key}: {state} ({detail})")
+        rc |= state == "conflict"
+    return rc
+
+
 def cmd_setup(args) -> int:
     print("[setup] luau binaries ...")
     ok, msg = ensure_luau()
     print(f"[{' ok ' if ok else 'fail'}] luau: {msg}")
+    print("[setup] engine patches ...")
+    cmd_patch(args)
     print("[setup] .NET engines ...")
     rc = 0
     for key, e in ENGINES.items():
@@ -991,8 +1035,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("setup", help="fetch luau binaries and build the .NET engines")
+    p = sub.add_parser("setup", help="fetch luau, apply engine patches, build the .NET engines")
     p.set_defaults(func=cmd_setup)
+
+    p = sub.add_parser("patch", help="apply the bundled engine fixes (idempotent)")
+    p.set_defaults(func=cmd_patch)
 
     p = sub.add_parser("build", help="build the .NET engines")
     p.add_argument("-e", "--engine", action="append")

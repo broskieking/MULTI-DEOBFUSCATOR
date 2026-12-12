@@ -1,0 +1,160 @@
+diff --git a/a/core/obfuscators/luraph_v15/driver.py b/b/core/obfuscators/luraph_v15/driver.py
+index 8ce7aed..2f399cc 100644
+--- a/a/core/obfuscators/luraph_v15/driver.py
++++ b/b/core/obfuscators/luraph_v15/driver.py
+@@ -48,8 +48,14 @@ def patch_entries(source, path):
+ 
+     tag = harness.chunk_key(source)
+     for info in vmmap.maker_info(root):
++        if info.get("mode") == "return_wrap":
++            (a1, b1), (_, _, a2, b2) = info["at"], vmmap.loc(info["vm"])
++            caps = ",".join("%s=%s" % (nm, nm) for nm in info["captures"])
++            edits.append((a2, b2, ',%s,"%s@%d,%d",{%s})' % (info["proto"], tag, a1, b1, caps)))
++            edits.append((a1, b1, "__MK("))
++            continue
+         (l2, c2), var, pv = info["at"], info["var"], info["proto"]
+-        code = " __PF[%s]=%s " % (var, info.get("pf_key", pv))
++        code = " if %s~=nil then __PF[%s]=%s end " % (var, var, info.get("pf_key", pv))
+ 
+         cap = "".join("__PA[%s].%s=%s;" % (pv, nm, nm) for nm in info["captures"])
+ 
+diff --git a/a/core/obfuscators/luraph_v15/vmmap.py b/b/core/obfuscators/luraph_v15/vmmap.py
+index 05322dd..c1b4e7d 100644
+--- a/a/core/obfuscators/luraph_v15/vmmap.py
++++ b/b/core/obfuscators/luraph_v15/vmmap.py
+@@ -278,7 +278,7 @@ def _register_dispatch_local(out, stack):
+     if not bbody or len(bbody) < 2:
+         return False
+     first, second = bbody[0], bbody[1]
+-    if first.get("type") != "AstStatLocal" or not first.get("vars"):
++    if first.get("type") != "AstStatLocal" or not first.get("vars") or not first.get("values"):
+         return False
+     pv = first["vars"][0]["name"]
+     l2, c2, _, _ = loc(second)
+@@ -329,6 +329,19 @@ def maker_info(root, disp=None):
+                                                      "maker": stack[oi], "vm": clo, "stmt": st,
+                                                      "chain": stack[:oi]}
+                                 registered = True
++                    elif st and st["type"] == "AstStatReturn" and any(e is clo for e in st.get("list") or []):
++                        # v15.1+ `return function(...) <vm> end`: the JS side wraps the
++                        # closure in __MK(...) and tags it with the closure's START
++                        l1, c1, _, _ = loc(clo)
++                        if (l1, c1) not in out:
++                            pi, ui = _maker_params(stack[oi])
++                            out[(l1, c1)] = {"at": (l1, c1), "var": None, "mode": "return_wrap",
++                                             "proto": stack[oi]["args"][pi]["name"],
++                                             "proto_index": pi, "upvals_index": ui,
++                                             "pf_key": stack[oi]["args"][pi]["name"],
++                                             "maker": stack[oi], "vm": clo, "stmt": st,
++                                             "chain": stack[:oi]}
++                        registered = True
+                 if not registered:
+                     _register_dispatch_local(out, stack)
+             for v in list(n.values()):
+diff --git a/a/runtime/envlog.luau b/b/runtime/envlog.luau
+index a4ca66e..2074e06 100644
+--- a/a/runtime/envlog.luau
++++ b/b/runtime/envlog.luau
+@@ -4676,6 +4676,21 @@ end
+ -- line: {"protos": {pid: {name: value}}, "tables": {id: {...}}, ...}
+ E.__PA = CFG.devirt and { n = 0 } or false
+ E.__PK = {}     -- proto -> its first closure (maker hook; see CHAIN callPath)
++-- maker hook for builds that `return function(...) <vm> end` (vmmap return_wrap):
++-- same bookkeeping as the inline hook, then hands the closure back unchanged
++E.__MK = function(v, pv, tag, caps)
++        if v ~= nil then E.__PF[v] = pv end
++        local PA = E.__PA
++        if PA and PA.n < 8192 and pv ~= nil and not PA[pv] then
++                PA[pv] = {}
++                PA.n = PA.n + 1
++                PA[pv].__seq = PA.n
++                PA[pv].__maker = tag
++                E.__PK[pv] = v
++                for k, x in caps do PA[pv][k] = x end
++        end
++        return v
++end
+ if E.__PA then
+         -- Copy of each proto's number arrays (instructions, operands) when its
+         -- first closure is made (`__PA[proto]={}` in the maker runs this
+diff --git a/a/src/driver.js b/b/src/driver.js
+index c15267a..747693a 100644
+--- a/a/src/driver.js
++++ b/b/src/driver.js
+@@ -201,6 +201,13 @@ async function run(job) {
+ 
+   if (devirtOn && fs.existsSync(dpath)) {
+     const lifted = fs.readFileSync(dpath, 'utf8');
++    // a lift that recovered nothing (0 functions) must not replace the trace
++    if (!lifted.replace(/--[^\n]*/g, '').trim()) {
++      process.stderr.write('[!] devirtualization recovered no code; writing behaviour trace instead\n');
++      if (!job.debug) { try { fs.unlinkSync(dpath); } catch {} }
++      writeTrace();
++      return job.tracePath;
++    }
+     const nilCalls = (lifted.match(/\(nil\)\(/g) || []).length;
+     const lines = lifted.split('\n').length;
+     if (nilCalls < 50 || nilCalls * 100 < lines) {
+diff --git a/a/src/vmmap.js b/b/src/vmmap.js
+index 7245fac..caf93ff 100644
+--- a/a/src/vmmap.js
++++ b/b/src/vmmap.js
+@@ -338,6 +338,24 @@ function makerInfo(root) {
+               }
+             }
+           });
++        } else if (st && st.type === 'AstStatReturn' && (st.list || []).includes(clo)) {
++          // v15.1+ builds: `function(X,X) ... return function(...) <dispatcher> end`.
++          // There is no variable to hook after, so the closure expression itself
++          // is wrapped: `return __MK(function(...) ... end, proto, tag, {caps})`.
++          const [l1, c1, l2, c2] = loc(clo);
++          const key = `ret:${l1},${c1}`;
++          if (!out.has(key)) {
++            const [pi, ui] = _makerParams(stack[oi]);
++            out.set(key, {
++              at: [l1, c1], end: [l2, c2], var: null, mode: 'return_wrap',
++              proto: stack[oi].args[pi].name,
++              proto_index: pi, upvals_index: ui,
++              pf_key: stack[oi].args[pi].name,
++              maker: stack[oi], vm: clo, stmt: st,
++              chain: stack.slice(0, oi),
++            });
++            registered = true;
++          }
+         }
+       }
+       // v3 fallback (dispatch-local proto): some Luraph v15 builds decode the
+@@ -351,7 +369,8 @@ function makerInfo(root) {
+         if (clo && clo.vararg && (!clo.args || clo.args.length === 0)) {
+           const first = clo.body && clo.body.body && clo.body.body[0];
+           const second = clo.body && clo.body.body && clo.body.body[1];
+-          if (first && second && first.type === 'AstStatLocal' && first.vars && first.vars[0]) {
++          if (first && second && first.type === 'AstStatLocal' && first.vars && first.vars[0] &&
++              (first.values || []).length > 0) {
+             const pv = first.vars[0].name;
+             const [l2, c2] = loc(second);   // insert at START of statement 2 (after stmt 1's separator)
+             const key = `v3:${l2},${c2}`;
+@@ -395,11 +414,22 @@ function patchEntries(source, filePath, chunkTag) {
+   }
+ 
+   for (const info of makerInfo(root)) {
++    if (info.mode === 'return_wrap') {
++      const [a1, b1] = info.at;
++      const [a2, b2] = info.end;
++      const caps = info.captures.map(nm => `${nm}=${nm}`).join(',');
++      edits.push([a2, b2, `,${info.proto},"${tag}@${a1},${b1}",{${caps}})`]);
++      edits.push([a1, b1, '__MK(']);
++      continue;
++    }
+     const [l2, c2] = info.at;
+     const pv = info.proto;
+     const v = info.var;
+     const pfKey = info.pf_key || pv;
+-    let code = ` __PF[${v}]=${pfKey} `;
++    // the maker var can still be nil where dispatch-local code is injected
++    // (`local G,N;` then the patch): an unguarded store aborts the whole run
++    // with 'table index is nil'
++    let code = ` if ${v}~=nil then __PF[${v}]=${pfKey} end `;
+     const cap = info.captures.map(nm => `__PA[${pv}].${nm}=${nm};`).join('');
+     // __PA.n cap: dispatch-local protos are keyed by a FRESH table per call
+     // (A[49](x)) -- without a cap every call re-registers 14 captures and

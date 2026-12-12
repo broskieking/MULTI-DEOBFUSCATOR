@@ -53,7 +53,7 @@ $ deob run suspicious.lua --all
 git clone https://github.com/broskieking/MULTI-DEOBFUSCATOR
 cd MULTI-DEOBFUSCATOR
 
-python deob.py setup     # fetches the Luau toolchain, builds the .NET engines
+python deob.py setup     # fetches Luau, applies patches/ to the engines, builds .NET
 python deob.py doctor    # node / dotnet / luau, and what each engine still lacks
 python deob.py list      # shows every engine and its state
 ```
@@ -91,7 +91,8 @@ deob <command> [args]
   run <file> -e <engine>   force one engine (repeatable)
   run <file> -o out.lua    copy the best result to a path
   run <file> --timeout N   seconds per engine (default 300)
-  setup                    fetch binaries + build .NET engines
+  setup                    fetch binaries, apply engine patches, build .NET engines
+  patch                    apply the bundled engine fixes in patches/ (idempotent)
   build                    rebuild the .NET engines only
   selftest                 smoke test each engine on its own samples
 ```
