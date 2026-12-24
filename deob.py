@@ -350,7 +350,9 @@ def dotnet_exe(e: Engine) -> Path | None:
     if not target.is_dir():
         return None
     stem = Path(e.entry).stem
-    for name in (f"{stem}.exe", f"{stem}.dll"):
+    # a self-contained publish on Linux / macOS is a bare executable named after the project
+    names = (f"{stem}.exe", f"{stem}.dll") if os.name == "nt" else (stem, f"{stem}.dll")
+    for name in names:
         if (target / name).is_file():
             return target / name
     for pat in ("*.exe", "*.dll"):
@@ -500,7 +502,9 @@ def build_command(e: Engine, src: Path, out: Path, outdir: Path) -> list[str]:
         exe = dotnet_exe(e)
         if exe is None:
             raise RuntimeError(f"{e.key}: not built")
-        base = [str(exe)] if exe.suffix.lower() == ".exe" else ["dotnet", str(exe)]
+        # a framework-dependent build is a .dll run by `dotnet`; an apphost / a
+        # self-contained publish (.exe, or a bare file on Linux) runs on its own
+        base = ["dotnet", str(exe)] if exe.suffix.lower() == ".dll" else [str(exe)]
     elif e.kind == "native":
         base = [str(native_exe(e))]
     elif e.kind == "node":

@@ -269,6 +269,20 @@ class NativeEngineTests(unittest.TestCase):
         self.assertEqual(cmd, [str(exe), "a.lua", "-o", "b.lua"])
         self.assertEqual(deob.engine_env(self.e)["DEOB_ROOT"], str(self.tmp))
 
+    def test_dotnet_launch(self):
+        e = deob.Engine(key="d", name="d", target="d", kind="dotnet", root=str(self.tmp),
+                        entry="Tool.csproj", args=["{in}"])
+        real = deob.dotnet_exe
+        try:
+            for built, head in ((Path("b/Tool.dll"), ["dotnet", str(Path("b/Tool.dll"))]),
+                                (Path("b/Tool"), [str(Path("b/Tool"))]),        # linux publish
+                                (Path("b/Tool.exe"), [str(Path("b/Tool.exe"))])):
+                deob.dotnet_exe = lambda _e, p=built: p
+                self.assertEqual(deob.build_command(e, Path("a.lua"), Path("o"), self.tmp),
+                                 head + ["a.lua"])
+        finally:
+            deob.dotnet_exe = real
+
     def test_engine_timeout(self):
         self.assertEqual(deob.engine_timeout(self.e, None), deob.DEFAULT_TIMEOUT)
         self.assertEqual(deob.engine_timeout(deob.ENGINES["luraph_rs"], None), 600)
