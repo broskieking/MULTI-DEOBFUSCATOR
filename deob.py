@@ -424,7 +424,12 @@ def engine_ready(e: Engine) -> tuple[bool, str]:
     root = engine_root(e)
     if not root.is_dir():
         return False, "source missing"
-    for tool in (*e.requires, RUNTIME.get(e.kind, "")):
+    runtime = RUNTIME.get(e.kind, "")
+    if e.kind == "dotnet":
+        built = dotnet_exe(e)
+        if built is not None and built.suffix.lower() != ".dll":
+            runtime = ""        # apphost / self-contained publish: no `dotnet` needed
+    for tool in (*e.requires, runtime):
         if tool and shutil.which(tool) is None:
             return False, f"{tool} not on PATH"
     if e.needs_luau and not luau_ready():

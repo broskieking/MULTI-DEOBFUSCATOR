@@ -283,6 +283,19 @@ class NativeEngineTests(unittest.TestCase):
         finally:
             deob.dotnet_exe = real
 
+    def test_self_contained_dotnet_needs_no_runtime(self):
+        e = deob.Engine(key="d", name="d", target="d", kind="dotnet", root=str(self.tmp),
+                        entry="Tool.csproj", args=["{in}"])
+        real_exe, real_which = deob.dotnet_exe, deob.shutil.which
+        try:
+            deob.shutil.which = lambda tool: None if tool == "dotnet" else real_which(tool)
+            deob.dotnet_exe = lambda _e: Path("b/Tool")
+            self.assertTrue(deob.engine_ready(e)[0])
+            deob.dotnet_exe = lambda _e: Path("b/Tool.dll")
+            self.assertEqual(deob.engine_ready(e), (False, "dotnet not on PATH"))
+        finally:
+            deob.dotnet_exe, deob.shutil.which = real_exe, real_which
+
     def test_engine_timeout(self):
         self.assertEqual(deob.engine_timeout(self.e, None), deob.DEFAULT_TIMEOUT)
         self.assertEqual(deob.engine_timeout(deob.ENGINES["luraph_rs"], None), 600)
