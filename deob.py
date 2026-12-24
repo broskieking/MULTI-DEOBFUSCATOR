@@ -55,6 +55,7 @@ class Engine:
     fallback_args: list[str] | None = None
     needs_luau: bool = False
     build_dir: str = ""             # native: cargo project inside root
+    timeout: float = 0              # default seconds for this engine (0 = DEFAULT_TIMEOUT)
     notes: str = ""
     compiled: list[tuple[re.Pattern, str, int]] = field(default_factory=list, repr=False)
 
@@ -299,6 +300,7 @@ _add(Engine(
     build_dir="src/native",
     args=["{in}", "-o", "{out}"],
     env={"DEOB_ROOT": "{root}"},
+    timeout=600,                    # big v15.2 scripts measured at ~5 min
     markers=[
         # measured on the sample set: beats luraph15 on every v15.x (v15.0 / v15.1 clean,
         # v15.2 past the anti-tamper loop), so it outranks it by one point...
@@ -737,6 +739,14 @@ def _as_text(data) -> str:
     return data if isinstance(data, str) else data.decode("utf-8", "replace")
 
 
+DEFAULT_TIMEOUT = 300.0
+
+
+def engine_timeout(e: Engine, requested: float | None) -> float:
+    """An explicit --timeout wins; otherwise the engine's own default."""
+    return requested if requested is not None else (e.timeout or DEFAULT_TIMEOUT)
+
+
 def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: bool) -> dict:
     outdir = workdir / e.key
     if outdir.exists():
@@ -892,7 +902,7 @@ def cmd_run(args) -> int:
                     print(f"[skip] {key}: {why}")
                 continue
             print(f"[run ] {key} -> {e.target}", flush=True)
-            res = run_engine(e, src, workdir, args.timeout, args.verbose)
+            res = run_engine(e, src, workdir, engine_timeout(e, args.timeout), args.verbose)
             results.append(res)
             tag = _paint(STATUS_TAG[res["status"]], STATUS_COLOR[res["status"]])
             if res["ok"]:
@@ -1045,7 +1055,7 @@ def cmd_selftest(args) -> int:
         if not ok:
             print(f"[skip] {key}: {status}")
             continue
-        res = run_engine(e, sample, workdir, args.timeout, args.verbose)
+        res = run_engine(e, sample, workdir, engine_timeout(e, args.timeout), args.verbose)
         tag = _paint(STATUS_TAG[res["status"]], STATUS_COLOR[res["status"]])
         print(f"[{tag}] {key} on {sample.name}: {res['size']} bytes, {res['seconds']}s"
               + (f" ({res['mode']})" if res["mode"] != "primary" else ""))
@@ -1080,7 +1090,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--out", help="copy the best result here")
     p.add_argument("--fallthrough", action="store_true",
                    help="after the detected engines, try the rest of the ladder too")
-    p.add_argument("--timeout", type=float, default=300.0, help="seconds per engine (default 300)")
+    p.add_argument("--timeout", type=float, default=None,
+                   help="seconds per engine (default 300, luraph_rs 600)")
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 
@@ -1096,7 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_build)
 
     p = sub.add_parser("selftest", help="smoke test engines on their bundled samples")
-    p.add_argument("--timeout", type=float, default=300.0)
+    p.add_argument("--timeout", type=float, default=None)
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_selftest)
 

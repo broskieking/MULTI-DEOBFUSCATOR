@@ -269,6 +269,11 @@ class NativeEngineTests(unittest.TestCase):
         self.assertEqual(cmd, [str(exe), "a.lua", "-o", "b.lua"])
         self.assertEqual(deob.engine_env(self.e)["DEOB_ROOT"], str(self.tmp))
 
+    def test_engine_timeout(self):
+        self.assertEqual(deob.engine_timeout(self.e, None), deob.DEFAULT_TIMEOUT)
+        self.assertEqual(deob.engine_timeout(deob.ENGINES["luraph_rs"], None), 600)
+        self.assertEqual(deob.engine_timeout(deob.ENGINES["luraph_rs"], 30.0), 30.0)
+
     def test_root_env_does_not_need_luau(self):
         self.assertFalse(self.e.needs_luau)
         self.assertFalse(deob.ENGINES["luraph_rs"].needs_luau)
