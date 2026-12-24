@@ -754,6 +754,30 @@ def engine_timeout(e: Engine, requested: float | None) -> float:
     return requested if requested is not None else (e.timeout or DEFAULT_TIMEOUT)
 
 
+# Output header. Engines that stamp their author's own line on the first line of
+# the result (a prebuilt binary cannot be patched like the script engines in
+# patches/) get it swapped for this one.
+WATERMARK = "-- Deobfuscated by broskie_king | discord.gg/UgJVasDnWE"
+FOREIGN_MARKS = [
+    re.compile(r"^-- Deobfuscated by 2zvh \| discord\.gg/syncrypt(?=[ \t]*\r?$)", re.M),
+]
+
+
+def rebrand(path: Path) -> bool:
+    """Replace a foreign watermark line in the first 1 KB of a text result."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    head = data[:1024].decode("latin-1")
+    for rx in FOREIGN_MARKS:
+        new, n = rx.subn(WATERMARK, head, count=1)
+        if n:
+            path.write_bytes(new.encode("latin-1") + data[1024:])
+            return True
+    return False
+
+
 def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: bool) -> dict:
     outdir = workdir / e.key
     if outdir.exists():
@@ -796,6 +820,8 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
         encoding="utf-8")
 
     primary = pick_primary(before, outdir, wanted)
+    if primary is not None:
+        rebrand(primary)
     files = sorted(p for p in outdir.rglob("*") if p.is_file() and p.name != "_log.txt")
     size = primary.stat().st_size if primary else 0
     produced = size > 0

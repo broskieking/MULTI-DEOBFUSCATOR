@@ -238,6 +238,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r["status"], "partial")
         self.assertTrue(any("devirt" in d for d in r["degraded"]))
 
+    def test_foreign_watermark_is_replaced(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write("
+            "'-- Deobfuscated by 2zvh | discord.gg/syncrypt\\n\\nlocal a = 1\\n' * 1 + 'print(a)\\n' * 30)"))
+        text = Path(r["primary"]).read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(deob.WATERMARK + "\n"))
+        self.assertNotIn("2zvh", text)
+        self.assertIn("local a = 1", text)
+
     def test_timeout(self):
         r = self.run_it(self.engine("import time; time.sleep(30)"), timeout=1)
         self.assertEqual((r["status"], r["exit"]), ("fail", -9))
