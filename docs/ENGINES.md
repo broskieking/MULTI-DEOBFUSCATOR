@@ -25,6 +25,8 @@ _engines/
 | `luaobfuscator` | `index.js` | Node |
 | `fuscator77` | `deobfuscator.csproj` | .NET 8 |
 | `moonsec` | `MoonsecDeobfuscator.csproj` | .NET 8 |
+| `ironbrew2` (dir `IronbrewDeobfuscator/src`) | `IronbrewDeobfuscator.csproj` | .NET 8 — source: [Lethal-Luka/IronbrewDeobfuscator](https://github.com/Lethal-Luka/IronbrewDeobfuscator) @ `43dfbd8`, needs `patches/ironbrew2.patch` |
+| `moonveil` (dir `moonveil-deobfuscator`) | `run_moonveil.py` (from `patches/moonveil-launcher.patch`) | Python — source: [axom0022/moonveil-deobfuscator-byaxom](https://github.com/axom0022/moonveil-deobfuscator-byaxom), the `moonveil/` package |
 | `centurion` | `centurion.py` | Python + Luau |
 | `layered` | *(built in)* | Python + Luau |
 | `luraph_rs` (dir `luraph-rs`) | `src/native/target/release/luraph-deob(.exe)` | native (Rust) |

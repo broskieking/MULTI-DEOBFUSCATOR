@@ -1,0 +1,1345 @@
+diff --git a/a/src/Cli.cs b/b/src/Cli.cs
+index d1e6341..0ea2d61 100644
+--- a/a/src/Cli.cs
++++ b/b/src/Cli.cs
+@@ -1,70 +1,61 @@
+ ﻿namespace IronbrewDeobfuscator;
+ 
++// Non-interactive front-end (the upstream one was a REPL that waited on stdin):
++//   IronbrewDeobfuscator <input.lua> -o <output.luac> [--maxcflow] [--debug]
++// Without --maxcflow the normal pass runs first and the max-cflow pass is tried
++// when it throws, so scripts built with IB_MAX_CFLOW still come out.
+ public static class Cli
+ {
+-    public static void Main()
++    public static int Main(string[] args)
+     {
+-        var cliRunning = true;
+-        Console.WriteLine("Ironbrew Deobfuscator");
+-        Console.WriteLine("Version: beta-1.0");
+-        Console.WriteLine("Author: Asteriva");
+-        Console.WriteLine("GitHub: github.com/Asteriva");
+-        
+-        while (cliRunning)
++        string? input = null, output = null;
++        bool maxCflow = false, debug = false;
++        for (var i = 0; i < args.Length; i++)
+         {
+-            Console.Write(">> ");
+-            var userInput = Console.ReadLine();
+-            switch (userInput)
++            switch (args[i])
+             {
+-                case "exit":
+-                    cliRunning = false;
+-                    continue;
+-                case null:
+-                    Console.WriteLine("Maybe try running the help command?");
+-                    continue;
+-                case "help":
+-                    Console.WriteLine("Usage: deobf -t ib2 -f <input file path> -o <output file path>");
+-                    Console.WriteLine("Optional Parameter #1: --enable-maxcflow  --> Enables the maximum cflow deobfuscation [unstable]");
+-                    Console.WriteLine("Optional Parameter #2: --debug  --> Enables the debug mode");
++                case "-o" when i + 1 < args.Length:
++                    output = args[++i];
++                    break;
++                case "--maxcflow":
++                case "--enable-maxcflow":
++                    maxCflow = true;
++                    break;
++                case "--debug":
++                    debug = true;
++                    break;
++                default:
++                    if (input == null && !args[i].StartsWith("-")) input = args[i];
+                     break;
+             }
+-            
+-            ParseCommandLine(userInput.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+-            
+         }
+-        
+-    }
+ 
+-    private static void ParseCommandLine(IReadOnlyList<string> args)
+-    {
+-        if (args.Count < 4 || args[0] != "deobf" || args[1] != "-t" || args[3] != "-f" || args[5] != "-o")
++        if (input == null || output == null)
+         {
+-            Console.WriteLine("Invalid command. Type 'help' for usage information.");
+-            return;
++            Console.Error.WriteLine("usage: IronbrewDeobfuscator <input.lua> -o <output.luac> [--maxcflow] [--debug]");
++            return 2;
+         }
+ 
+-        var deobfuscationTarget = args[2];
+-        if (deobfuscationTarget != "ib2")
++        var source = File.ReadAllText(input);
++        Exception? first = null;
++        foreach (var cflow in maxCflow ? new[] { true } : new[] { false, true })
+         {
+-            Console.WriteLine("Invalid deobfuscation target. Only 'ib2' is supported.");
+-            return;
++            try
++            {
++                var bytecode = Deobfuscation.HandleIb2Deobfuscation(source, cflow, debug).ToArray();
++                File.WriteAllBytes(output, bytecode);
++                Console.WriteLine($"[+] ironbrew2 devirtualized ({(cflow ? "max-cflow" : "normal")} pass) -> {output} ({bytecode.Length} bytes)");
++                return 0;
++            }
++            catch (Exception ex)
++            {
++                first ??= ex;
++                Console.Error.WriteLine($"[!] {(cflow ? "max-cflow" : "normal")} pass failed: {ex.GetType().Name}: {ex.Message}");
++                if (Environment.GetEnvironmentVariable("IB2_TRACE") == "1") Console.Error.WriteLine(ex.StackTrace);
++            }
+         }
+-        var inputFilePath = args[4];
+-        var outputFilePath = args[6];
+-
+-        var enableMaxCFlow = args.Contains("--enable-maxcflow");
+-        var debugMode = args.Contains("--debug");
+-
+-        // Call the obfuscation method with the provided parameters
+-        var inputFileString = File.ReadAllText(inputFilePath);
+-        var bytecode = Deobfuscation.HandleIb2Deobfuscation(inputFileString, enableMaxCFlow, debugMode);
+-        
+-        File.WriteAllBytes(outputFilePath, bytecode.ToArray());
+ 
+-        Console.WriteLine($"Deobfuscation complete. Please check {outputFilePath} !");
+-        Console.WriteLine("Press any key to exit.");
+-        Console.ReadKey();
+-        // close the program
+-        Environment.Exit(0);
++        Console.Error.WriteLine($"error: not an IronBrew2 script this engine understands ({first?.Message})");
++        return 1;
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/a/src/Deobfuscation.cs b/b/src/Deobfuscation.cs
+index c0e71e1..6492f14 100644
+--- a/a/src/Deobfuscation.cs
++++ b/b/src/Deobfuscation.cs
+@@ -116,7 +116,7 @@ public static class Deobfuscation
+ 			solver.SolveTestFlip(mainChunk);
+ 			solver.SolveTestSpam(mainChunk);
+ 			solver.FixCustomOpcodes(mainChunk);
+-			solver.AddFingerprint(mainChunk);
++			// solver.AddFingerprint(mainChunk);  -- a dead LOADK at pc 0 that confuses unluac's local inference
+ 		}
+ 		else
+ 		{
+@@ -129,7 +129,7 @@ public static class Deobfuscation
+ 			}
+ 			solver.SolveTestFlip(mainChunk);
+ 			solver.FixCustomOpcodes(mainChunk);
+-			solver.AddFingerprint(mainChunk);
++			// solver.AddFingerprint(mainChunk);  -- a dead LOADK at pc 0 that confuses unluac's local inference
+ 		}
+ 
+ 		if (session.IsDebug)
+diff --git a/a/src/Deobfuscator/Bytecode/IR/Constant.cs b/b/src/Deobfuscator/Bytecode/IR/Constant.cs
+index d422241..27f4aa8 100644
+--- a/a/src/Deobfuscator/Bytecode/IR/Constant.cs
++++ b/b/src/Deobfuscator/Bytecode/IR/Constant.cs
+@@ -2,10 +2,10 @@
+ 
+ public class Constant
+ {
+-    
++
+     public ConstantType Type;
+     public dynamic Data;
+-    
++
+     public Constant(dynamic data)
+     {
+         Data = data;
+@@ -31,7 +31,21 @@ public class Constant
+                 throw new Exception("Invalid constant type");
+         }
+     }
+-    
++
++    // Two constants are the same slot when they hold the same value. Integral numbers
++    // arrive as long or double depending on NLua, so numbers compare as doubles.
++    private object Key => Type switch
++    {
++        ConstantType.Number => Convert.ToDouble((object)Data),
++        ConstantType.Nil => "<nil>",
++        _ => (object)Data,
++    };
++
++    public override bool Equals(object? obj) =>
++        obj is Constant other && other.Type == Type && Equals(Key, other.Key);
++
++    public override int GetHashCode() => HashCode.Combine(Type, Key);
++
+     public override string ToString()
+     {
+         return $"{Data.ToString()} ({Type})";
+diff --git a/a/src/Deobfuscator/Bytecode/IR/Instruction.cs b/b/src/Deobfuscator/Bytecode/IR/Instruction.cs
+index 33de7b2..288d603 100644
+--- a/a/src/Deobfuscator/Bytecode/IR/Instruction.cs
++++ b/b/src/Deobfuscator/Bytecode/IR/Instruction.cs
+@@ -140,7 +140,7 @@ public class Instruction(Chunk chunk, Opcode opcode, int a, int b, int c)
+                         B -= A - 1;
+                         break;
+                     case SubOpcode.B2C0:
+-                        B -= A - 1;
++                        // B is the literal 2 (one arg); rebasing it on A made it negative
+                         break;
+                     case SubOpcode.C1:
+                         B -= A - 1;
+@@ -163,7 +163,7 @@ public class Instruction(Chunk chunk, Opcode opcode, int a, int b, int c)
+                     case SubOpcode.B0C2:
+                         break;
+                     case SubOpcode.B1C2:
+-                        B -= A - 1;
++                        // B is the literal 1 (no args); rebasing it on A made it negative
+                         break;
+                 }
+                 break;
+@@ -285,11 +285,10 @@ public class Instruction(Chunk chunk, Opcode opcode, int a, int b, int c)
+     {
+         switch (Opcode)
+         {
+-            case Opcode.Eq or Opcode.Lt or Opcode.Le or Opcode.Test or Opcode.TestSet:
+-                B = Chunk.InstructionMap[JumpReference!];
+-                break;
+-            case Opcode.Jmp or Opcode.ForLoop or Opcode.ForPrep:
+-                B = Chunk.InstructionMap[JumpReference!];
++            case Opcode.Eq or Opcode.Lt or Opcode.Le or Opcode.Test or Opcode.TestSet
++                or Opcode.Jmp or Opcode.ForLoop or Opcode.ForPrep:
++                if (JumpReference != null && Chunk.InstructionMap.TryGetValue(JumpReference, out var target))
++                    B = target;
+                 break;
+             case Opcode.Closure:
+                 FunctionReference = Chunk.Functions[B];
+@@ -301,12 +300,14 @@ public class Instruction(Chunk chunk, Opcode opcode, int a, int b, int c)
+     {
+         switch (Opcode)
+         {
+-            case Opcode.Eq or Opcode.Lt or Opcode.Le:
+-                JumpReference = Chunk.Instructions[B];
++            // TEST / TESTSET jump through B as well; upstream left their reference
++            // unset and Ib2UpdateRegisters then looked up a null key
++            case Opcode.Eq or Opcode.Lt or Opcode.Le or Opcode.Test or Opcode.TestSet:
++                JumpReference = B >= 0 && B < Chunk.Instructions.Count ? Chunk.Instructions[B] : null;
+                 AddIntoJumpReferenceParents();
+                 break;
+             case Opcode.Jmp or Opcode.ForLoop or Opcode.ForPrep:
+-                JumpReference = Chunk.Instructions[B];
++                JumpReference = B >= 0 && B < Chunk.Instructions.Count ? Chunk.Instructions[B] : null;
+                 AddIntoJumpReferenceParents();
+                 break;
+             case Opcode.Closure:
+diff --git a/a/src/Deobfuscator/Bytecode/Serializer.cs b/b/src/Deobfuscator/Bytecode/Serializer.cs
+index 030ff9b..85809ee 100644
+--- a/a/src/Deobfuscator/Bytecode/Serializer.cs
++++ b/b/src/Deobfuscator/Bytecode/Serializer.cs
+@@ -15,17 +15,17 @@ public class Serializer(Chunk mainChunk)
+ 		void WriteByte(byte b) => _res.Add(b);
+ 
+ 		void WriteBytes(IEnumerable<byte> bs) => _res.AddRange(bs);
+-		
++
+ 		void WriteInt(int i) => WriteBytes(BitConverter.GetBytes(i));
+ 
+ 		void WriteUInt(uint i) => WriteBytes(BitConverter.GetBytes(i));
+ 
+ 		void WriteNum(double d) => WriteBytes(BitConverter.GetBytes(d));
+-				
++
+ 		void WriteString(string str)
+ 		{
+ 			var bytes = _luaEncoding.GetBytes(str);
+-				
++
+ 			WriteInt(bytes.Length + 1);
+ 			WriteBytes(bytes);
+ 			WriteByte(0);
+@@ -40,19 +40,45 @@ public class Serializer(Chunk mainChunk)
+ 
+ 			WriteInt(0);
+ 			WriteInt(0);
++
++			// Upstream wrote UpvalueCount / VarargFlag / StackSize as 0, which no Lua 5.1
++			// decompiler accepts (unluac: index out of bounds). Convert the code first,
++			// then derive them from it.
++			// RK operands can only name constants 0..255; LOADK / GET/SETGLOBAL reach
++			// 262143. Put every constant used as an RK operand first.
++			var rkUsed = new HashSet<Constant>();
++			foreach (var i in chunk.Instructions)
++				foreach (var (slot, k) in i.ConstantReferences)
++					if (!(slot == "B" && i.Opcode is Opcode.LoadK or Opcode.GetGlobal or Opcode.SetGlobal))
++						rkUsed.Add(k);
++			chunk.Constants = chunk.Constants.Distinct().OrderBy(k => rkUsed.Contains(k) ? 0 : 1).ToList();
++			chunk.UpdateMappings();
++			foreach (var i in chunk.Instructions)
++				if (i.isKB && i.Opcode is Opcode.LoadK or Opcode.GetGlobal or Opcode.SetGlobal
++				    && i.ConstantReferences.TryGetValue("B", out var bk))
++					i.B = chunk.ConstantMap[bk];
++
++			foreach (var i in chunk.Instructions)
++			{
++				var closureUpvalues = i.Opcode == Opcode.Closure && i.SubOpcode != SubOpcode.NoUpvalues ? i.C : 0;
++				i.Ib2UpdateRegisters();
++				if (i.Opcode == Opcode.Closure && i.FunctionReference != null)
++					i.FunctionReference.UpvalueCount = (byte)Math.Clamp(closureUpvalues, 0, 255);
++				i.TurnIntoLua51();
++				Sanitize(i);
++			}
++			if (chunk == mainChunk || chunk.Instructions.Any(i => i.Opcode == Opcode.Vararg))
++				chunk.VarargFlag = 2;
++			chunk.StackSize = StackSizeOf(chunk);
++
+ 			WriteByte(chunk.UpvalueCount);
+ 			WriteByte(chunk.ParameterCount);
+ 			WriteByte(chunk.VarargFlag);
+ 			WriteByte(chunk.StackSize);
+-				
+-			chunk.UpdateMappings();
+-				
++
+ 			WriteInt(chunk.Instructions.Count);
+ 			foreach (var i in chunk.Instructions)
+ 			{
+-				i.Ib2UpdateRegisters();
+-				i.TurnIntoLua51();
+-					
+ 				ref var a = ref i.A;
+ 				ref var b = ref i.B;
+ 				ref var c = ref i.C;
+@@ -61,7 +87,7 @@ public class Serializer(Chunk mainChunk)
+ 
+ 				result |= (uint) i.Opcode;
+ 				result |= ((uint)a << 6);
+-				
++
+ 				i.InstructionType = InstructionMappings[i.Opcode];
+ 
+ 				switch (i.InstructionType)
+@@ -69,12 +95,12 @@ public class Serializer(Chunk mainChunk)
+ 					case InstructionType.ABx:
+ 						result |= ((uint)b << (6 + 8));
+ 						break;
+-						
++
+ 					case InstructionType.AsBx:
+ 						b += 131071;
+ 						result |= ((uint)b << (6 + 8));
+ 						break;
+-						
++
+ 					case InstructionType.ABC:
+ 						result |= ((uint)c << (6     + 8));
+ 						result |= ((uint)b << (6 + 8 + 9));
+@@ -92,34 +118,34 @@ public class Serializer(Chunk mainChunk)
+ 					case ConstantType.Nil:
+ 						WriteByte(0);
+ 						break;
+-							
++
+ 					case ConstantType.Boolean:
+ 						WriteByte(1);
+ 						WriteByte((byte) ((bool) constant.Data ? 1 : 0));
+ 						break;
+-						
++
+ 					case ConstantType.Number:
+ 						WriteByte(3);
+ 						WriteNum(constant.Data);
+ 						break;
+-						
++
+ 					case ConstantType.String:
+ 						WriteByte(4);
+ 						WriteString(constant.Data);
+ 						break;
+ 				}
+ 			}
+-				
++
+ 			WriteInt(chunk.Functions.Count);
+ 			foreach (var sChunk in chunk.Functions)
+ 				WriteChunk(sChunk);
+-				
++
+ 			WriteInt(0);
+ 			WriteInt(0);
+ 			WriteInt(0);
+-			
++
+ 		}
+-			
++
+ 		WriteByte(27);
+ 		WriteBytes(_luaEncoding.GetBytes("Lua"));
+ 		WriteByte(0x51);
+@@ -133,7 +159,75 @@ public class Serializer(Chunk mainChunk)
+ 
+ 		WriteChunk(mainChunk);
+ 
+-		return _res.ToArray(); 
++		return _res.ToArray();
++	}
++
++	// Operands Lua 5.1 marks unused (OpArgN) must be 0 or luaG_checkcode rejects the
++	// whole chunk ("bad code"). Upstream left jump offsets in TEST's B and IB2 operand
++	// leftovers in MOVE / GETUPVAL / RETURN ... C.
++	private static void Sanitize(Instruction i)
++	{
++		switch (i.Opcode)
++		{
++			case Opcode.Test:
++				i.B = 0;
++				break;
++			case Opcode.TForLoop:
++				i.B = 0;
++				break;
++			case Opcode.Close:
++				i.B = 0;
++				i.C = 0;
++				break;
++			case Opcode.Move or Opcode.LoadNil or Opcode.GetUpval or Opcode.SetUpval or Opcode.Unm
++				or Opcode.Not or Opcode.Len or Opcode.Return or Opcode.Vararg:
++				i.C = 0;
++				break;
++		}
++	}
++
++	// Highest register the code touches, + slack. Over-estimating is harmless.
++	private static byte StackSizeOf(Chunk chunk)
++	{
++		var top = chunk.ParameterCount + 1;
++		foreach (var i in chunk.Instructions)
++		{
++			var n = i.A + 1;
++			switch (i.Opcode)
++			{
++				case Opcode.Call or Opcode.TailCall:
++					n = i.A + Math.Max(Math.Max(i.B, i.C), 1) + 1;
++					break;
++				case Opcode.LoadNil:
++					n = Math.Max(n, i.B + 1);
++					break;
++				case Opcode.Vararg or Opcode.Return or Opcode.SetList:
++					n = i.A + Math.Max(i.B, 1) + 1;
++					break;
++				case Opcode.TForLoop:
++					n = i.A + 3 + Math.Max(i.C, 1);
++					break;
++				case Opcode.ForLoop or Opcode.ForPrep:
++					n = i.A + 4;
++					break;
++				case Opcode.Self:
++					n = i.A + 2;
++					break;
++				case Opcode.Concat:
++					n = Math.Max(n, i.C + 1);
++					break;
++			}
++			if (InstructionMappings.TryGetValue(i.Opcode, out var t) && t == InstructionType.ABC
++			    && i.Opcode is not (Opcode.Call or Opcode.TailCall or Opcode.Return or Opcode.Vararg or Opcode.SetList
++			        or Opcode.TForLoop or Opcode.LoadBool or Opcode.NewTable or Opcode.Eq or Opcode.Lt or Opcode.Le
++			        or Opcode.Test or Opcode.TestSet or Opcode.GetUpval or Opcode.SetUpval))
++			{
++				if (i.B is >= 0 and < 256) n = Math.Max(n, i.B + 1);
++				if (i.C is >= 0 and < 256) n = Math.Max(n, i.C + 1);
++			}
++			top = Math.Max(top, n);
++		}
++		return (byte)Math.Clamp(top + 2, 2, 250);
+ 	}
+ 
+ 	private static readonly Dictionary<Opcode, InstructionType> InstructionMappings = new()
+diff --git a/a/src/Deobfuscator/Devirtualizer/BytecodeDeobfuscation/Solver.cs b/b/src/Deobfuscator/Devirtualizer/BytecodeDeobfuscation/Solver.cs
+index 517809a..e96970d 100644
+--- a/a/src/Deobfuscator/Devirtualizer/BytecodeDeobfuscation/Solver.cs
++++ b/b/src/Deobfuscator/Devirtualizer/BytecodeDeobfuscation/Solver.cs
+@@ -24,9 +24,16 @@ public class Solver(Session session) // Ugh. This is a quick code and this will
+             if (instr.Opcode is not (Opcode.Eq or Opcode.Lt or Opcode.Le or Opcode.Test))
+                 continue;
+             
++            // IB2's test flip turns `COND; JMP far` into `COND'; JMP pc+3; JMP far`. Upstream
++            // tested `&&` here, so it also fired on a plain `COND; JMP` and deleted the only
++            // jump of the comparison (Lua 5.1 then rejects the chunk).
++            if (index + 2 >= chunk.Instructions.Count)
++                continue;
+             var nextInstr = chunk.Instructions[index + 1];
+             var nextInstr2 = chunk.Instructions[index + 2];
+-            if (nextInstr.Opcode is not Opcode.Jmp && nextInstr2.Opcode is not Opcode.Jmp)
++            if (nextInstr.Opcode is not Opcode.Jmp || nextInstr2.Opcode is not Opcode.Jmp)
++                continue;
++            if (index + 3 < chunk.Instructions.Count && nextInstr.JumpReference != chunk.Instructions[index + 3])
+                 continue;
+             
+             if (instr.JumpReference != nextInstr.JumpReference)
+@@ -63,9 +70,16 @@ public class Solver(Session session) // Ugh. This is a quick code and this will
+                 if (instr.Opcode is not (Opcode.Eq or Opcode.Lt or Opcode.Le or Opcode.Test))
+                     continue;
+ 
++                // IB2's test flip turns `COND; JMP far` into `COND'; JMP pc+3; JMP far`. Upstream
++                // tested `&&` here, so it also fired on a plain `COND; JMP` and deleted the only
++                // jump of the comparison (Lua 5.1 then rejects the chunk).
++                if (index + 2 >= chunk.Instructions.Count)
++                    continue;
+                 var nextInstr = chunk.Instructions[index + 1];
+                 var nextInstr2 = chunk.Instructions[index + 2];
+-                if (nextInstr.Opcode is not Opcode.Jmp && nextInstr2.Opcode is not Opcode.Jmp)
++                if (nextInstr.Opcode is not Opcode.Jmp || nextInstr2.Opcode is not Opcode.Jmp)
++                    continue;
++                if (index + 3 < chunk.Instructions.Count && nextInstr.JumpReference != chunk.Instructions[index + 3])
+                     continue;
+ 
+                 if (instr.B != nextInstr.B)
+diff --git a/a/src/Deobfuscator/Devirtualizer/Dumper.cs b/b/src/Deobfuscator/Devirtualizer/Dumper.cs
+index a3b0ff6..d24b364 100644
+--- a/a/src/Deobfuscator/Devirtualizer/Dumper.cs
++++ b/b/src/Deobfuscator/Devirtualizer/Dumper.cs
+@@ -21,24 +21,24 @@ do
+     return --[[ Ironbrew Deobfuscator: Connected to the Ironbrew Deobfuscator. ]]
+ end
+     ";
+-        
++
+         return dumperScript;
+     }
+-    
++
+     private LuaTable Dump()
+     {
+         var dumperScript = GetDumperScript();
+-        
++
+         if (session.InterpreterNode is null)
+             throw new InvalidOperationException("Interpreter node is not found.");
+-        
++
+         var rewritten = new InterpreterRewriter(session, dumperScript).Visit(session.Script);
+-        
++
+         if (!session.IsInterpreterRewritten)
+             throw new InvalidOperationException("Interpreter node is not rewritten.");
+-        
++
+         session.RewrittenScript = rewritten;
+-        
++
+         if (session.IsDebug)
+             File.WriteAllText("dumperInterpreterOutput.lua", rewritten.NormalizeWhitespace().ToFullString());
+ 
+@@ -74,7 +74,7 @@ math.random = nil
+ 
+ math.ldexp = function(m,n) return m*(2^n) end
+ ";
+-        
++
+         var nlua = new Lua();
+         nlua.DoString(@$"
+ {codeForSandboxing}
+@@ -83,7 +83,7 @@ math.ldexp = function(m,n) return m*(2^n) end
+ ");
+         if (nlua["IRONBREW2_DEOBFUSCATOR_CONNECTED"] is false or null)
+             throw new InvalidOperationException("Ironbrew Deobfuscator: Connection to the code failed.");
+-        
++
+         if (session.IsDebug)
+         {
+             Console.ForegroundColor = ConsoleColor.Green;
+@@ -91,13 +91,13 @@ math.ldexp = function(m,n) return m*(2^n) end
+             Console.ResetColor();
+             Console.WriteLine();
+         }
+-        
++
+         if (nlua["IRONBREW2_DEOBFUSCATOR_CHUNK"] is null)
+             throw new InvalidOperationException("Ironbrew Deobfuscator: Chunk is not found.");
+ 
+         return (LuaTable)nlua["IRONBREW2_DEOBFUSCATOR_CHUNK"];
+     }
+-    
++
+     /// <summary>
+     /// Generates and returns a chunk from the dumped information.
+     /// </summary>
+@@ -110,7 +110,7 @@ math.ldexp = function(m,n) return m*(2^n) end
+         GetInstructions(chunk, dumpedInformation);
+         GetPrototypes(chunk, dumpedInformation);
+         GetParameters(chunk, dumpedInformation);
+-        
++
+         chunk.UpdateMappings();
+ 
+         foreach (var instr in chunk.Instructions)
+@@ -120,78 +120,79 @@ math.ldexp = function(m,n) return m*(2^n) end
+ 
+         return chunk;
+     }
+-    
++
+     private void GetInstructions(Chunk chunk, LuaTable dumpedInformation)
+     {
+-        var superOpcodeCount = 0;
+-        Operation? supOperation = null;
+-        foreach (var instruction in (LuaTable)dumpedInformation[session.ChunkInformation["Instr"]])
++        // A super-opcode expands into several real instructions, one per dumped
++        // slot. Upstream consumed the shared Operations list with RemoveAt(0), so
++        // the second use of the same super-opcode found it empty (index out of
++        // range); each use now walks its own copy.
++        var pending = new Queue<Operation>();
++        foreach (var instructionValue in InKeyOrder((LuaTable)dumpedInformation[session.ChunkInformation["Instr"]]))
+         {
+-            var instructionLuaTable = (LuaTable)((KeyValuePair<object, object>)instruction).Value;
+-            
+-            if (superOpcodeCount > 1)
++            var instructionLuaTable = (LuaTable)instructionValue;
++
++            if (pending.Count > 0)
+             {
+-                var superOperation = supOperation!.SuperOpcode.Operations[0];
+-                var newSuperInstr = GenerateInstruction(chunk, superOperation, instructionLuaTable);
+-                supOperation.SuperOpcode.Operations.RemoveAt(0);
+-                chunk.Instructions.Add(newSuperInstr);
+-                superOpcodeCount--;
++                chunk.Instructions.Add(GenerateInstruction(chunk, pending.Dequeue(), instructionLuaTable));
+                 continue;
+             }
+-            
++
+             var opcEnum = instructionLuaTable[session.InstructionInformation["Enum"]];
+-            var operation = session.BinaryTreeInformation[(int)(long)opcEnum];
+-            
++            var operation = session.BinaryTreeInformation[Num(opcEnum)];
++
+             if (operation.IsSuperOpcode)
+             {
+-                var superOpcode = operation.SuperOpcode;
+-                var superCount = superOpcode.Operations.Count;
+-                supOperation = operation;
+-                superOpcodeCount = superCount;
+-                
+-                var superOperation = superOpcode.Operations[0];
+-                var newSuperInstr = GenerateInstruction(chunk, superOperation, instructionLuaTable);
+-                superOpcode.Operations.RemoveAt(0);
+-                chunk.Instructions.Add(newSuperInstr);
++                foreach (var op in operation.SuperOpcode.Operations)
++                    pending.Enqueue(op);
++                chunk.Instructions.Add(GenerateInstruction(chunk, pending.Dequeue(), instructionLuaTable));
+                 continue;
+             }
+-            // turn ICollection into dictionary
+-            var instr = GenerateInstruction(chunk, operation, instructionLuaTable);
+-            
+-            chunk.Instructions.Add(instr);
++
++            chunk.Instructions.Add(GenerateInstruction(chunk, operation, instructionLuaTable));
+         }
+ 
+     }
+-    
++
+     private void GetPrototypes(Chunk chunk, LuaTable dumpedInformation)
+     {
+         var prototypes = (LuaTable)dumpedInformation[session.ChunkInformation["Proto"]];
+-        foreach (var prototype in prototypes.Values)
++        foreach (var prototype in InKeyOrder(prototypes))
+         {
+             var prototypeLuaTable = (LuaTable)prototype;
+             var newChunk = new Chunk();
+             GetInstructions(newChunk, prototypeLuaTable);
+             GetPrototypes(newChunk, prototypeLuaTable);
+             GetParameters(newChunk, prototypeLuaTable);
+-            
++
+             newChunk.UpdateMappings();
+             foreach (var instr in newChunk.Instructions)
+             {
+                 instr.Ib2SetupReferences();
+             }
+-            
++
+             chunk.Functions.Add(newChunk);
+         }
+ 
+     }
+-    
+-    
++
++
++    // lua_next walks the array part (1..n) before the hash part, and IB2's tables are
++    // 0-based: element 0 came out LAST, so every CLOSURE pointed one proto off.
++    private static IEnumerable<object> InKeyOrder(LuaTable table)
++    {
++        var entries = new List<KeyValuePair<double, object>>();
++        foreach (KeyValuePair<object, object> kv in table)
++            entries.Add(new KeyValuePair<double, object>(Convert.ToDouble(kv.Key), kv.Value));
++        return entries.OrderBy(e => e.Key).Select(e => e.Value);
++    }
++
+     private void GetParameters(Chunk chunk, LuaTable dumpedInformation)
+     {
+         var parameters = dumpedInformation[session.ChunkInformation["Params"]];
+-        chunk.ParameterCount = (byte)(long)parameters;
++        chunk.ParameterCount = (byte)Num(parameters);
+     }
+-    
++
+     private Instruction GenerateInstruction(Chunk chunk, Operation operation, LuaTable instructionLuaTable)
+     {
+         var newInstr = new Instruction(chunk, operation.Opcode, 0, 0, 0);
+@@ -204,33 +205,33 @@ math.ldexp = function(m,n) return m*(2^n) end
+                     case ConstantMask.KA:
+                         var constantA1 = new Constant(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         newInstr.A = TryAddConstant(chunk, constantA1);
+-                        newInstr.B = (int)(long)instructionLuaTable[session.InstructionInformation["OP_B"]];
+-                        newInstr.C = (int)(long)instructionLuaTable[session.InstructionInformation["OP_C"]];
++                        newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
++                        newInstr.C = Num(instructionLuaTable[session.InstructionInformation["OP_C"]]);
+                         newInstr.ConstantReferences.Add("A", constantA1);
+                         newInstr.isKA = true;
+                         break;
+                     case ConstantMask.KB:
+                         var constantB2 = new Constant(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+-                        newInstr.A = (int)(long)instructionLuaTable[session.InstructionInformation["OP_A"]];
++                        newInstr.A = Num(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         newInstr.B = TryAddConstant(chunk, constantB2);
+-                        newInstr.C = (int)(long)instructionLuaTable[session.InstructionInformation["OP_C"]];
++                        newInstr.C = Num(instructionLuaTable[session.InstructionInformation["OP_C"]]);
+                         newInstr.ConstantReferences.Add("B", constantB2);
+                         newInstr.isKB = true;
+                         break;
+                     case ConstantMask.KC:
+                         var constantC3 = new Constant(instructionLuaTable[session.InstructionInformation["OP_C"]]);
+-                        newInstr.A = (int)(long)instructionLuaTable[session.InstructionInformation["OP_A"]];
+-                        newInstr.B = (int)(long)instructionLuaTable[session.InstructionInformation["OP_B"]];
++                        newInstr.A = Num(instructionLuaTable[session.InstructionInformation["OP_A"]]);
++                        newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         newInstr.C = TryAddConstant(chunk, constantC3);
+                         newInstr.ConstantReferences.Add("C", constantC3);
+                         newInstr.isKC = true;
+-                        
++
+                         break;
+                     case ConstantMask.KAC:
+-                        var constantA4 = new Constant(instructionLuaTable[session.InstructionInformation["OP_B"]]);
++                        var constantA4 = new Constant(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         var constantC4 = new Constant(instructionLuaTable[session.InstructionInformation["OP_C"]]);
+                         newInstr.A = TryAddConstant(chunk, constantA4);
+-                        newInstr.B = (int)(long)instructionLuaTable[session.InstructionInformation["OP_B"]];
++                        newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         newInstr.C = TryAddConstant(chunk, constantC4);
+                         newInstr.ConstantReferences.Add("A", constantA4);
+                         newInstr.ConstantReferences.Add("C", constantC4);
+@@ -240,7 +241,7 @@ math.ldexp = function(m,n) return m*(2^n) end
+                     case ConstantMask.KBC:
+                         var constantB5 = new Constant(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         var constantC5 = new Constant(instructionLuaTable[session.InstructionInformation["OP_C"]]);
+-                        newInstr.A = (int)(long)instructionLuaTable[session.InstructionInformation["OP_A"]];
++                        newInstr.A = Num(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         newInstr.B = TryAddConstant(chunk, constantB5);
+                         newInstr.C = TryAddConstant(chunk, constantC5);
+                         newInstr.ConstantReferences.Add("B", constantB5);
+@@ -249,12 +250,12 @@ math.ldexp = function(m,n) return m*(2^n) end
+                         newInstr.isKC = true;
+                         break;
+                     case ConstantMask.None:
+-                        newInstr.A = (int)(long)instructionLuaTable[session.InstructionInformation["OP_A"]];
++                        newInstr.A = Num(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         if (operation.Opcode is Opcode.Eq or Opcode.Lt or Opcode.Le or Opcode.TForLoop or Opcode.ForLoop or Opcode.ForPrep or Opcode.Test or Opcode.TestSet)
+-                            newInstr.B = (int)(double)instructionLuaTable[session.InstructionInformation["OP_B"]];
++                            newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         else
+-                            newInstr.B = (int)(long)instructionLuaTable[session.InstructionInformation["OP_B"]];
+-                        newInstr.C = (int)(long)instructionLuaTable[session.InstructionInformation["OP_C"]];
++                            newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
++                        newInstr.C = Num(instructionLuaTable[session.InstructionInformation["OP_C"]]);
+                         break;
+                     default:
+                         throw new ArgumentOutOfRangeException();
+@@ -268,24 +269,24 @@ math.ldexp = function(m,n) return m*(2^n) end
+                     case ConstantMask.KA:
+                         var constantA = new Constant(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         newInstr.A = TryAddConstant(chunk, constantA);
+-                        newInstr.B = (int)(long)instructionLuaTable[session.InstructionInformation["OP_B"]];
++                        newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         newInstr.ConstantReferences.Add("A", constantA);
+                         newInstr.isKA = true;
+                         break;
+                     case ConstantMask.KB:
+                         var constantB = new Constant(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+-                        newInstr.A = (int)(long)instructionLuaTable[session.InstructionInformation["OP_A"]];
++                        newInstr.A = Num(instructionLuaTable[session.InstructionInformation["OP_A"]]);
+                         newInstr.B = TryAddConstant(chunk, constantB);
+                         newInstr.ConstantReferences.Add("B", constantB);
+                         newInstr.isKB = true;
+                         break;
+                     case ConstantMask.None:
+-                        newInstr.A = (int)(long)instructionLuaTable[session.InstructionInformation["OP_A"]];
+-                        
++                        newInstr.A = Num(instructionLuaTable[session.InstructionInformation["OP_A"]]);
++
+                         if (operation.Opcode is Opcode.Jmp or Opcode.ForLoop or Opcode.ForPrep)
+-                            newInstr.B = (int)(double)instructionLuaTable[session.InstructionInformation["OP_B"]];
++                            newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         else
+-                            newInstr.B = (int)(long)instructionLuaTable[session.InstructionInformation["OP_B"]];
++                            newInstr.B = Num(instructionLuaTable[session.InstructionInformation["OP_B"]]);
+                         break;
+                     default:
+                         throw new ArgumentOutOfRangeException();
+@@ -293,17 +294,28 @@ math.ldexp = function(m,n) return m*(2^n) end
+                 break;
+             }
+         }
+-        
++
+         newInstr.SubOpcode = operation.SubOpcode;
+ 
+         return newInstr;
+     }
+ 
++    // NLua hands integral Lua numbers back as long or double depending on how
++    // the script produced them (e.g. `x / 1` or a float literal), so unbox either.
++    private static int Num(object? v) => v switch
++    {
++        long l => (int)l,
++        double d => (int)d,
++        int i => i,
++        null => 0,
++        _ => Convert.ToInt32(v),
++    };
++
+     private static int TryAddConstant(Chunk chunk, Constant constant)
+     {
+         if (chunk.Constants.Contains(constant))
+             return chunk.Constants.IndexOf(constant);
+-        
++
+         chunk.Constants.Add(constant);
+         return chunk.Constants.Count - 1;
+     }
+diff --git a/a/src/Deobfuscator/Devirtualizer/Matcher/Matcher.cs b/b/src/Deobfuscator/Devirtualizer/Matcher/Matcher.cs
+index 6a8c165..7bc3cc2 100644
+--- a/a/src/Deobfuscator/Devirtualizer/Matcher/Matcher.cs
++++ b/b/src/Deobfuscator/Devirtualizer/Matcher/Matcher.cs
+@@ -29,218 +29,222 @@ public class Matcher(Session session)
+     [
+         // Move
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]]", Opcode.Move, SubOpcode.None, ConstantMask.None, OperationType.AB),
+-        
++
+         // Loadk
+         ("Stack[Inst[OP_A]] = Inst[OP_B]", Opcode.LoadK, SubOpcode.None, ConstantMask.KB, OperationType.AB),
+-        
++
+         // LoadBool
+         ("Stack[Inst[OP_A]] = (Inst[OP_B] ~= 0);", Opcode.LoadBool, SubOpcode.C0, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = (Inst[OP_B] ~= 0); InstrPoint = InstrPoint + 1;", Opcode.LoadBool, SubOpcode.C1, ConstantMask.None, OperationType.ABC),
+-    
++
+         // LoadNil
+         ("for Idx = Inst[OP_A], Inst[OP_B] do Stack[Idx] = nil; end;", Opcode.LoadNil, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-    
++
+         // GetUpval
+         ("Stack[Inst[OP_A]] = Upvalues[Inst[OP_B]];", Opcode.GetUpval, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // GetGlobal
+         ("Stack[Inst[OP_A]] = Env[Inst[OP_B]];", Opcode.GetGlobal, SubOpcode.None, ConstantMask.KB, OperationType.AB),
+-        
++
+         // GetTable
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]][Stack[Inst[OP_C]]];", Opcode.GetTable, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]][Inst[OP_C]];", Opcode.GetTable, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+-        
++
+         // SetGlobal
+         ("Env[Inst[OP_B]] = Stack[Inst[OP_A]];", Opcode.SetGlobal, SubOpcode.None, ConstantMask.KB, OperationType.AB),
+-        
++
+         // SetUpval
+         ("Upvalues[Inst[OP_B]] = Stack[Inst[OP_A]];", Opcode.SetUpval, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // SetTable
+         ("Stack[Inst[OP_A]][Stack[Inst[OP_B]]] = Stack[Inst[OP_C]];", Opcode.SetTable, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]][Inst[OP_B]] = Stack[Inst[OP_C]];", Opcode.SetTable, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]][Stack[Inst[OP_B]]] = Inst[OP_C];", Opcode.SetTable, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]][Inst[OP_B]] = Inst[OP_C];", Opcode.SetTable, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // NewTable
+         ("Stack[Inst[OP_A]] = {};", Opcode.NewTable, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Self
+         ("local A = Inst[OP_A]; local B = Stack[Inst[OP_B]]; Stack[A+1] = B; Stack[A] = B[Stack[Inst[OP_C]]];", Opcode.Self, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; local B = Stack[Inst[OP_B]]; Stack[A+1] = B; Stack[A] = B[Inst[OP_C]];", Opcode.Self, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+-        
++
+         // Add
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] + Stack[Inst[OP_C]];", Opcode.Add, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] + Stack[Inst[OP_C]];", Opcode.Add, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] + Inst[OP_C];", Opcode.Add, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] + Inst[OP_C];", Opcode.Add, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // Sub
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] - Stack[Inst[OP_C]];", Opcode.Sub, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] - Stack[Inst[OP_C]];", Opcode.Sub, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] - Inst[OP_C];", Opcode.Sub, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] - Inst[OP_C];", Opcode.Sub, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // Mul
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] * Stack[Inst[OP_C]];", Opcode.Mul, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] * Stack[Inst[OP_C]];", Opcode.Mul, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] * Inst[OP_C];", Opcode.Mul, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] * Inst[OP_C];", Opcode.Mul, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // Div
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] / Stack[Inst[OP_C]];", Opcode.Div, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] / Stack[Inst[OP_C]];", Opcode.Div, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] / Inst[OP_C];", Opcode.Div, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] / Inst[OP_C];", Opcode.Div, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // Mod
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] % Stack[Inst[OP_C]];", Opcode.Mod, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] % Stack[Inst[OP_C]];", Opcode.Mod, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] % Inst[OP_C];", Opcode.Mod, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] % Inst[OP_C];", Opcode.Mod, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // Pow
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] ^ Stack[Inst[OP_C]];", Opcode.Pow, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] ^ Stack[Inst[OP_C]];", Opcode.Pow, SubOpcode.None, ConstantMask.KB, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Stack[Inst[OP_B]] ^ Inst[OP_C];", Opcode.Pow, SubOpcode.None, ConstantMask.KC, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Inst[OP_B] ^ Inst[OP_C];", Opcode.Pow, SubOpcode.None, ConstantMask.KBC, OperationType.ABC),
+-        
++
+         // Unm
+         ("Stack[Inst[OP_A]] = -Stack[Inst[OP_B]];", Opcode.Unm, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Not
+         ("Stack[Inst[OP_A]] = not Stack[Inst[OP_B]];", Opcode.Not, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++        ("Stack[Inst[OP_A]] = (not Stack[Inst[OP_B]]);", Opcode.Not, SubOpcode.None, ConstantMask.None, OperationType.ABC),
++
+         // Len
+         ("Stack[Inst[OP_A]] = #Stack[Inst[OP_B]];", Opcode.Len, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Concat
+         ("local B = Inst[OP_B]; local K = Stack[B] for Idx = B+1, Inst[OP_C] do K = K .. Stack[Idx]; end; Stack[Inst[OP_A]] = K;", Opcode.Concat, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Jmp
+         ("InstrPoint = Inst[OP_B]", Opcode.Jmp, SubOpcode.None, ConstantMask.None, OperationType.AB),
+-        
++
+         // Eq
+         ("if (Stack[Inst[OP_A]] == Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A0, ConstantMask.None, OperationType.ABC),
+         ("if (Inst[OP_A] == Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A0, ConstantMask.KA, OperationType.ABC),
+         ("if (Stack[Inst[OP_A]] == Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A0, ConstantMask.KC, OperationType.ABC),
+         ("if (Inst[OP_A] == Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A0, ConstantMask.KAC, OperationType.ABC),
+-        
++
+         // Lt
+         ("if (Stack[Inst[OP_A]] < Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Lt, SubOpcode.A0, ConstantMask.None, OperationType.ABC),
+         ("if (Inst[OP_A] < Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Lt, SubOpcode.A0, ConstantMask.KA, OperationType.ABC),
+         ("if (Stack[Inst[OP_A]] < Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Lt, SubOpcode.A0, ConstantMask.KC, OperationType.ABC),
+         ("if (Inst[OP_A] < Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Lt, SubOpcode.A0, ConstantMask.KAC, OperationType.ABC),
+-        
++
+         // Le
+         ("if (Stack[Inst[OP_A]] <= Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Le, SubOpcode.A0, ConstantMask.None, OperationType.ABC),
+         ("if (Inst[OP_A] <= Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Le, SubOpcode.A0, ConstantMask.KA, OperationType.ABC),
+         ("if (Stack[Inst[OP_A]] <= Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Le, SubOpcode.A0, ConstantMask.KC, OperationType.ABC),
+         ("if (Inst[OP_A] <= Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Le, SubOpcode.A0, ConstantMask.KAC, OperationType.ABC),
+-        
++
+         // Ne
+         ("if (Stack[Inst[OP_A]] ~= Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A1, ConstantMask.None, OperationType.ABC),
+         ("if (Inst[OP_A] ~= Stack[Inst[OP_C]]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A1, ConstantMask.KA, OperationType.ABC),
+         ("if (Stack[Inst[OP_A]] ~= Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A1, ConstantMask.KC, OperationType.ABC),
+         ("if (Inst[OP_A] ~= Inst[OP_C]) then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Eq, SubOpcode.A1, ConstantMask.KAC, OperationType.ABC),
+-        
++
+         // Ge
+         ("if (Stack[Inst[OP_A]] < Stack[Inst[OP_C]]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Lt, SubOpcode.A1, ConstantMask.None, OperationType.ABC),
+         ("if (Inst[OP_A] < Stack[Inst[OP_C]]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Lt, SubOpcode.A1, ConstantMask.KA, OperationType.ABC),
+         ("if (Stack[Inst[OP_A]] < Inst[OP_C]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Lt, SubOpcode.A1, ConstantMask.KC, OperationType.ABC),
+         ("if (Inst[OP_A] < Inst[OP_C]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Lt, SubOpcode.A1, ConstantMask.KAC, OperationType.ABC),
+-    
++
+         // Gt
+         ("if (Stack[Inst[OP_A]] <= Stack[Inst[OP_C]]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Le, SubOpcode.A1, ConstantMask.None, OperationType.ABC),
+         ("if (Inst[OP_A] <= Stack[Inst[OP_C]]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Le, SubOpcode.A1, ConstantMask.KA, OperationType.ABC),
+         ("if (Stack[Inst[OP_A]] <= Inst[OP_C]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Le, SubOpcode.A1, ConstantMask.KC, OperationType.ABC),
+         ("if (Inst[OP_A] <= Inst[OP_C]) then InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.Le, SubOpcode.A1, ConstantMask.KAC, OperationType.ABC),
+-        
++
+         // Test
+         ("if Stack[Inst[OP_A]] then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Test, SubOpcode.C0, ConstantMask.None, OperationType.AB),
+         ("if not Stack[Inst[OP_A]] then InstrPoint = InstrPoint + 1; else InstrPoint = Inst[OP_B]; end;", Opcode.Test, SubOpcode.C1, ConstantMask.None, OperationType.AB),
+-        
++
+         // TestSet
+         ("local B = Stack[Inst[OP_C]]; if B then InstrPoint = InstrPoint+1; else Stack[Inst[OP_A]] = B; InstrPoint = Inst[OP_B]; end;", Opcode.TestSet, SubOpcode.C0, ConstantMask.None, OperationType.ABC),
+         ("local B = Stack[Inst[OP_C]]; if not B then InstrPoint = InstrPoint+1; else Stack[Inst[OP_A]] = B; InstrPoint = Inst[OP_B]; end;", Opcode.TestSet, SubOpcode.C1, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Call, oh god...
+         ("local A = Inst[OP_A]; local Results = { Stack[A](Unpack(Stack, A + 1, Inst[OP_B])) }; local Edx = 0; for Idx = A, Inst[OP_C] do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         ("local A = Inst[OP_A]; local Results = { Stack[A](Unpack(Stack, A + 1, Top)) }; local Edx = 0; for Idx = A, Inst[OP_C] do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.B0, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; local Results = { Stack[A]() }; local Limit = Inst[OP_C]; local Edx = 0; for Idx = A, Limit do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.B1, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; local Results = { Stack[A](Stack[A + 1]) }; local Edx = 0; for Idx = A, Inst[OP_C] do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.B2, ConstantMask.None, OperationType.ABC),
+-        
++
+         ("local A = Inst[OP_A]; local Results, Limit = _R(Stack[A](Unpack(Stack, A + 1, Inst[OP_B]))) Top = Limit + A - 1 local Edx = 0; for Idx = A, Top do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.C0, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Stack[A](Unpack(Stack, A + 1, Inst[OP_B]));", Opcode.Call, SubOpcode.C1, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Stack[A] = Stack[A](Unpack(Stack, A + 1, Inst[OP_B])) ", Opcode.Call, SubOpcode.C2, ConstantMask.None, OperationType.ABC),
+-        
++
+         ("local A = Inst[OP_A]; local Results, Limit = _R(Stack[A](Unpack(Stack, A + 1, Top))) Top = Limit + A - 1 local Edx = 0; for Idx = A, Top do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.B0C0, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Stack[A](Unpack(Stack, A + 1, Top))", Opcode.Call, SubOpcode.B0C1, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Stack[A] = Stack[A](Unpack(Stack, A + 1, Top))", Opcode.Call, SubOpcode.B0C2, ConstantMask.None, OperationType.ABC),
+-        
++
+         ("local A = Inst[OP_A]; local Results, Limit = _R(Stack[A]()) Top = Limit + A - 1 local Edx = 0; for Idx = A, Top do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.B1C0, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]]();", Opcode.Call, SubOpcode.B1C1, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A] Stack[A] = Stack[A]()", Opcode.Call, SubOpcode.B1C2, ConstantMask.None, OperationType.ABC),
+-        
++
+         ("local A = Inst[OP_A]; local Results, Limit = _R(Stack[A](Stack[A + 1])) Top = Limit + A - 1 local Edx = 0; for Idx = A, Top do Edx = Edx + 1; Stack[Idx] = Results[Edx]; end;", Opcode.Call, SubOpcode.B2C0, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Stack[A](Stack[A + 1])", Opcode.Call, SubOpcode.B2C1, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Stack[A] = Stack[A](Stack[A + 1]) ", Opcode.Call, SubOpcode.B2C2, ConstantMask.None, OperationType.ABC),
+-        
+-        
++
++
+         // TailCall
+         ("local A = Inst[OP_A]; do return Stack[A](Unpack(Stack, A + 1, Inst[OP_B])) end;", Opcode.TailCall, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; do return Stack[A](Unpack(Stack, A + 1, Top)) end;", Opcode.TailCall, SubOpcode.B0, ConstantMask.None, OperationType.ABC),
+         ("do return Stack[Inst[OP_A]](); end;", Opcode.TailCall, SubOpcode.B1, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Return
+         ("local A = Inst[OP_A]; do return Unpack(Stack, A, A + Inst[OP_B]) end;", Opcode.Return, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; do return Unpack(Stack, A, Top) end;", Opcode.Return, SubOpcode.B0, ConstantMask.None, OperationType.ABC),
+         ("do return end;", Opcode.Return, SubOpcode.B1, ConstantMask.None, OperationType.ABC),
+         ("do return Stack[Inst[OP_A]] end", Opcode.Return, SubOpcode.B2, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; do return Stack[A], Stack[A + 1] end", Opcode.Return, SubOpcode.B3, ConstantMask.None, OperationType.ABC),
+-        
++
+         // ForLoop
+         ("local A = Inst[OP_A]; local Step = Stack[A + 2]; local Index = Stack[A] + Step; Stack[A] = Index; if (Step > 0) then if (Index <= Stack[A+1]) then InstrPoint = Inst[OP_B]; Stack[A+3] = Index; end elseif (Index >= Stack[A+1]) then InstrPoint = Inst[OP_B]; Stack[A+3] = Index; end", Opcode.ForLoop, SubOpcode.None, ConstantMask.None, OperationType.AB),
+-        
+-        
++
++
+         // ForPrep
+         ("local A = Inst[OP_A]; local Index = Stack[A] local Step = Stack[A + 2]; if (Step > 0) then if (Index > Stack[A+1]) then InstrPoint = Inst[OP_B]; else Stack[A+3] = Index; end elseif (Index < Stack[A+1]) then InstrPoint = Inst[OP_B]; else Stack[A+3] = Index; end", Opcode.ForPrep, SubOpcode.None, ConstantMask.None, OperationType.AB),
+-        
++
+         // TForLoop
+         ("local A = Inst[OP_A]; local C = Inst[OP_C]; local CB = A + 2 local Result = {Stack[A](Stack[A + 1],Stack[CB])}; for Idx = 1, C do Stack[CB + Idx] = Result[Idx]; end; local R = Result[1] if R then Stack[CB] = R InstrPoint = Inst[OP_B]; else InstrPoint = InstrPoint + 1; end;", Opcode.TForLoop, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // SetList
+         ("local A = Inst[OP_A]; local T = Stack[A]; for Idx = A + 1, Inst[OP_B] do Insert(T, Stack[Idx]) end;", Opcode.SetList, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; local T = Stack[A]; for Idx = A + 1, Top do Insert(T, Stack[Idx]) end;", Opcode.SetList, SubOpcode.B0, ConstantMask.None, OperationType.ABC),
+         ("InstrPoint = InstrPoint + 1 local A = Inst[OP_A]; local T = Stack[A]; for Idx = A + 1, Inst[OP_B] do Insert(T, Stack[Idx]) end;", Opcode.SetList, SubOpcode.C0, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Close
+         ("local A = Inst[OP_A]; local Cls={}; for Idx=1,#Lupvals do local List = Lupvals[Idx]; for Idz=0,#List do local Upv = List[Idz]; local NStack = Upv[1]; local Pos=Upv[2]; if NStack == Stack and Pos >= A then Cls[Pos] = NStack[Pos]; Upv[1] = Cls; end; end; end;", Opcode.Close, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Closure
+-        ("local NewProto=Proto[Inst[OP_B]]; local NewUvals; local Indexes={}; NewUvals=Setmetatable({}, {__index=function(_,Key) local Val=Indexes[Key]; return Val[1][Val[2]]; end, __newindex=function(_,Key,Value)local Val=Indexes[Key] Val[1][Val[2]]=Value; end; }); for Idx=1,Inst[OP_C] do InstrPoint=InstrPoint+1; local Mvm=Instr[InstrPoint];if Mvm[OP_ENUM]==OP_MOVE then Indexes[Idx-1]={Stack,Mvm[OP_B]}; else Indexes[Idx-1]={Upvalues,Mvm[OP_B]}; end; Lupvals[#Lupvals+1]=Indexes; end; Stack[Inst[OP_A]] = Wrap(NewProto,NewUvals,Env);", Opcode.Closure, SubOpcode.None, ConstantMask.None, OperationType.AB),
++        ("local NewProto=Proto[Inst[OP_B]]; local NewUvals; local Indexes={}; NewUvals=Setmetatable({}, {__index=function(_,Key) local Val=Indexes[Key]; return Val[1][Val[2]]; end, __newindex=function(_,Key,Value)local Val=Indexes[Key] Val[1][Val[2]]=Value; end; }); for Idx=1,Inst[OP_C] do InstrPoint=InstrPoint+1; local Mvm=Instr[InstrPoint];if Mvm[OP_ENUM]==OP_MOVE then Indexes[Idx-1]={Stack,Mvm[OP_B]}; else Indexes[Idx-1]={Upvalues,Mvm[OP_B]}; end; Lupvals[#Lupvals+1]=Indexes; end; Stack[Inst[OP_A]] = Wrap(NewProto,NewUvals,Env);", Opcode.Closure, SubOpcode.None, ConstantMask.None, OperationType.ABC),
++        // the same CLOSURE merged into a super-opcode: its hoisted locals come back
++        // declared in place (Indexes before NewUvals) and the move-enum is a literal
++        ("local NewProto=Proto[Inst[OP_B]]; local Indexes={}; local NewUvals=Setmetatable({}, {__index=function(_,Key) local Val=Indexes[Key]; return Val[1][Val[2]]; end, __newindex=function(_,Key,Value)local Val=Indexes[Key] Val[1][Val[2]]=Value; end; }); for Idx=1,Inst[OP_C] do InstrPoint=InstrPoint+1; local Mvm=Instr[InstrPoint];if Mvm[1]==0 then Indexes[Idx-1]={Stack,Mvm[OP_B]}; else Indexes[Idx-1]={Upvalues,Mvm[OP_B]}; end; Lupvals[#Lupvals+1]=Indexes; end; Stack[Inst[OP_A]] = Wrap(NewProto,NewUvals,Env);", Opcode.Closure, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("Stack[Inst[OP_A]] = Wrap(Proto[Inst[OP_B]],nil,Env);", Opcode.Closure, SubOpcode.NoUpvalues, ConstantMask.None, OperationType.AB),
+-        
++
+         // Vararg
+         ("local A = Inst[OP_A]; local B=Inst[OP_B]; for Idx = A,B do Stack[Idx] = Vararg[Idx-A]; end;", Opcode.Vararg, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+         ("local A = Inst[OP_A]; Top = A+Varargsz-1; for Idx = A,Top do local VA = Vararg[Idx-A]; Stack[Idx] = VA; end;", Opcode.Vararg, SubOpcode.B0, ConstantMask.None, OperationType.ABC),
+-        
++
+         // Custom IB2 Opcodes
+         // NewStack
+         ("Stack = {}; for Idx = 0, PCount do if Idx < Params then Stack[Idx] = Args[Idx + 1]; else break end; end;", Opcode.NewStack, SubOpcode.None, ConstantMask.None, OperationType.AB),
+-        
++
+         // SetFenv
+         ("Env = Stack[Inst[OP_A]]", Opcode.SetFenv, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // PushStack
+         ("Stack[Inst[OP_A]] = Stack", Opcode.PushStack, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+         // SetTop
+         ("Top = Inst[OP_A];", Opcode.SetTop, SubOpcode.None, ConstantMask.None, OperationType.ABC),
+-        
++
+     ];
+-    
++
+     /// <summary>
+     /// Used to match the simple operations.
+     /// </summary>
+@@ -256,11 +260,11 @@ public class Matcher(Session session)
+             var operationCode = operation.OperationBody;
+             if (operationCode == null)
+                 operation.Opcode = Opcode.Nop;
+-            
++
+             // Match the simple operations.
+-            if (SearchIb2OpcodeList(operationCode!.DescendantNodes().ToList(), operation)) 
++            if (SearchIb2OpcodeList(operationCode!.DescendantNodes().ToList(), operation))
+                 continue; // If it matched, continue to the next one.
+-            
++
+             if (session.IsDebug)
+             {
+                 Console.ForegroundColor = ConsoleColor.DarkMagenta;
+@@ -277,11 +281,11 @@ public class Matcher(Session session)
+     {
+         var superOpcodeFingerprint = SyntaxFactory
+         .ParseCompilationUnit("InstrPoint = InstrPoint + 1; Inst = Instr[InstrPoint];").Statements;
+-    
++
+         // Hopefully the only ones left unmatched are the super opcodes.
+         var unmatchedOperationsDictionary = session.BinaryTreeInformation.Where(x => x.Value.Opcode == Opcode.Unmatched).ToDictionary(x => x.Key, x => x.Value);
+         var unmatchedOperationKeys = unmatchedOperationsDictionary.Keys.ToList();
+-        
++
+         foreach (var opcodeEnum in unmatchedOperationKeys)
+         {
+             var operation = unmatchedOperationsDictionary[opcodeEnum];
+@@ -289,23 +293,28 @@ public class Matcher(Session session)
+             operation.Opcode = Opcode.SuperOpcode;
+             operation.OperationBody = new OpcodeRewriter(session).Visit(operation.OperationBody!) as StatementListSyntax;
+             operation.OperationBody = new SuperOpcodeRewriter().Visit(operation.OperationBody!) as StatementListSyntax;
+-            
++
+             var operationCode = operation.OperationBody;
+             if (operationCode == null)
+                 continue;
+-            
++
+             var operationCodeNodes = operationCode.DescendantNodes().ToList();
+             var superOpcodeFingerprintSyntaxNodes = superOpcodeFingerprint.DescendantNodes().ToList();
+-            
+-            // Split the operationCodeSyntaxNodes using the superOpcodeFingerprintSyntaxNodes pattern. 
++
++            // Split the operationCodeSyntaxNodes using the superOpcodeFingerprintSyntaxNodes pattern.
+             var splittedList = operationCodeNodes.SplitListByPattern<SyntaxNode>(superOpcodeFingerprintSyntaxNodes).ToList();
+-            
++
+             // Now we will match the smaller parts using _ib2OpcodeList.
+             foreach (var operationCodeSyntaxNodes in splittedList)
+             {
+-                if (SearchIb2OpcodeList(operationCodeSyntaxNodes, operation, true)) 
++                if (SearchIb2OpcodeList(operationCodeSyntaxNodes, operation, true))
+                     continue;
+-                
++                if (Environment.GetEnvironmentVariable("IB2_UNMATCHED") == "1" && operationCodeSyntaxNodes.Count > 0)
++                {
++                    var top = operationCodeSyntaxNodes.Where(n => !operationCodeSyntaxNodes.Contains(n.Parent!));
++                    Console.Error.WriteLine("UNMATCHED: " + string.Join(" ", top.Select(n => n.NormalizeWhitespace().ToFullString().Replace("\n", " "))));
++                }
++
+                 if (session.IsDebug)
+                 {
+                     Console.ForegroundColor = ConsoleColor.Red;
+@@ -314,18 +323,18 @@ public class Matcher(Session session)
+                     throw new Exception($"Operation:\n{operation.OperationBody!.NormalizeWhitespace().ToFullString()}");
+                 }
+             }
+-            
++
+             if (session.IsDebug)
+             {
+                 Console.ForegroundColor = ConsoleColor.DarkCyan;
+                 Console.WriteLine($"[FIXED] Super Opcode {opcodeEnum} was a Super Opcode. No need to worry!");
+                 Console.ResetColor();
+             }
+-            
++
+         }
+-        
++
+     }
+-    
++
+ 
+     private bool SearchIb2OpcodeList(IReadOnlyList<SyntaxNode> operationCodeSyntaxNodes, Operation operation, bool isSuperOperation = false)
+     {
+@@ -343,7 +352,7 @@ public class Matcher(Session session)
+             // Matching time!
+             if (!MatchDescendantNodes(opcodeStringSyntaxNodes, operationCodeSyntaxNodes, opcode, operation))
+                 continue; // If it didnt match, continue to the next one.
+-                    
++
+             var newOperation = GenerateOperationWithNoBody(opcode, subOpcode, constantMask, operationType);
+             if (isSuperOperation)
+             {
+@@ -356,14 +365,14 @@ public class Matcher(Session session)
+                 operation.ConstantMask = constantMask;
+                 operation.OperationType = operationType;
+             }
+-            
++
+             return true;
+         }
+ 
+         return false;
+     }
+ 
+-    
++
+     private bool MatchDescendantNodes(IReadOnlyList<SyntaxNode> opcodeStringSyntaxNodes, IReadOnlyList<SyntaxNode> operationCodeSyntaxNodes, Opcode opcode = default, Operation? operation = default)
+     {
+         var matchList = new List<bool>(); // Important for debugging any problems, if any.
+@@ -396,7 +405,7 @@ public class Matcher(Session session)
+                         Console.ResetColor();
+                     }
+                 }
+-                
++
+                 matchList.Add(true);
+                 continue;
+             }
+@@ -438,8 +447,8 @@ public class Matcher(Session session)
+ 
+         if (matchList.All(x => x))
+             return true;
+-        
+-        
++
++
+         if (operation != null)
+             operation.DebugInformation = "opcodeStringSyntaxNodes and operationCodeSyntaxNodes does not match.";
+         return false;
+diff --git a/a/src/Deobfuscator/ScriptRewriter/SuperOpcodeRewriter.cs b/b/src/Deobfuscator/ScriptRewriter/SuperOpcodeRewriter.cs
+index 1775e4b..7fe78b6 100644
+--- a/a/src/Deobfuscator/ScriptRewriter/SuperOpcodeRewriter.cs
++++ b/b/src/Deobfuscator/ScriptRewriter/SuperOpcodeRewriter.cs
+@@ -4,30 +4,77 @@ using Loretta.CodeAnalysis.Lua.Syntax;
+ 
+ namespace IronbrewDeobfuscator.Deobfuscator.ScriptRewriter;
+ 
++/// <summary>
++/// A super-opcode hoists the locals of every instruction it merges into bare
++/// `local B; local D;` declarations at its top and then assigns them (`B = e[2]`).
++/// This puts the `local` back on those assignments so each merged piece looks like
++/// the stand-alone handler again.
++///
++/// Fixed against upstream: only BARE declarations are dropped (it dropped every
++/// local, e.g. `local Indexes = {}` of a closure); only assignments at the top of
++/// the super-opcode are rewritten (a loop-body `Edx = Edx + 1` became
++/// `local Edx = Edx + 1`); multi-target assignments (`Results, Limit = ...`) are
++/// handled.
++/// </summary>
+ public class SuperOpcodeRewriter : LuaSyntaxRewriter
+ {
+-    private readonly List<string> _localNames = [];
++    private readonly HashSet<string> _localNames = [];
++    private readonly HashSet<string> _declared = [];
++    private int _depth;
+ 
++    public override SyntaxNode? VisitStatementList(StatementListSyntax node)
++    {
++        _depth++;
++        try
++        {
++            return base.VisitStatementList(node);
++        }
++        finally
++        {
++            _depth--;
++        }
++    }
+ 
+     public override SyntaxNode? VisitLocalVariableDeclarationStatement(LocalVariableDeclarationStatementSyntax node)
+     {
+-        if (!_localNames.Contains(node.Names[0].Name))
++        if (_depth == 1 && node.EqualsValues == null)
+         {
+-            _localNames.Add(node.Names[0].Name);
+-            
+-        }
+-        
+-        if (_localNames.Contains(node.Names[0].Name))
++            foreach (var name in node.Names)
++                _localNames.Add(name.Name);
+             return null;
+-        
++        }
++
+         return base.VisitLocalVariableDeclarationStatement(node);
+     }
+ 
+     public override SyntaxNode? VisitAssignmentStatement(AssignmentStatementSyntax node)
+     {
+-        if (node.Variables is [IdentifierNameSyntax identifierName] && _localNames.Contains(identifierName.Name))
+-            return SyntaxFactory.LocalVariableDeclarationStatement(SyntaxFactory.SeparatedList<LocalDeclarationNameSyntax>().Add(SyntaxFactory.LocalDeclarationName(identifierName)), node.EqualsValues);
+-        
++        // `Inst = Instr[InstrPoint]` at the top starts the next merged instruction:
++        // its locals are fresh again.
++        if (_depth == 1 && node.Variables is [IdentifierNameSyntax] && node.EqualsValues.Values is [ElementAccessExpressionSyntax])
++        {
++            var text = node.ToString().Replace(" ", "");
++            if (text.EndsWith("[InstrPoint]") || text.EndsWith("[InstrPoint];"))
++                _declared.Clear();
++        }
++
++        // Top level: the first assignment of a hoisted name is its declaration.
++        // Nested (loop body): only when this piece has not declared it yet, e.g.
++        // VARARG's `local VA = Vararg[Idx-A]` but not CALL's `Edx = Edx + 1`.
++        if (node.Variables.Count > 0 &&
++            node.Variables.All(v => v is IdentifierNameSyntax id && _localNames.Contains(id.Name)) &&
++            (_depth == 1 || node.Variables.All(v => !_declared.Contains(((IdentifierNameSyntax)v).Name))))
++        {
++            var names = SyntaxFactory.SeparatedList<LocalDeclarationNameSyntax>();
++            foreach (var v in node.Variables)
++            {
++                names = names.Add(SyntaxFactory.LocalDeclarationName((IdentifierNameSyntax)v));
++                _declared.Add(((IdentifierNameSyntax)v).Name);
++            }
++            var values = (EqualsValuesClauseSyntax?)Visit(node.EqualsValues) ?? node.EqualsValues;
++            return SyntaxFactory.LocalVariableDeclarationStatement(names, values);
++        }
++
+         return base.VisitAssignmentStatement(node);
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/a/src/IronbrewDeobfuscator.csproj b/b/src/IronbrewDeobfuscator.csproj
+index 672ac1a..94167d8 100644
+--- a/a/src/IronbrewDeobfuscator.csproj
++++ b/b/src/IronbrewDeobfuscator.csproj
+@@ -10,7 +10,6 @@
+ 	<ItemGroup>
+ 		<PackageReference Include="Loretta.CodeAnalysis.Lua" Version="0.2.11" />
+ 		<PackageReference Include="Loretta.CodeAnalysis.Lua.Experimental" Version="0.2.11" />
+-		<PackageReference Include="Discord.Net" Version="3.9.0" />
+ 		<PackageReference Include="NLua" Version="1.7.2" />
+ 	</ItemGroup>
+ 

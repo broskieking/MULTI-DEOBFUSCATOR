@@ -68,9 +68,9 @@ missing. Requirements:
 
 | dependency | used by | notes |
 |---|---|---|
-| Python 3.10+ | everything | the CLI itself |
+| Python 3.10+ | everything | the CLI itself (also the MoonVeil engine) |
 | Node 18+ | Luraph, Prometheus, Ironveil, LuaObfuscator | no npm packages needed |
-| .NET 8 SDK | 77fuscator, Moonsec | engines are compiled on setup |
+| .NET 8 SDK | 77fuscator, Moonsec, IronBrew2 | engines are compiled on setup |
 | Luau runtime | layered VM engine, Centurion | downloaded automatically by `setup` (Windows, Linux, macOS) |
 
 Nothing else. No pip packages, no global installs.
@@ -162,7 +162,7 @@ A not-ready engine shows *why* in the STATUS column (`source missing`,
 
 ```text
 +--------------------------------------------------------------+
-| MULTI-DEOBFUSCATOR   14 engines   14 ready   0 not ready     |
+| MULTI-DEOBFUSCATOR   16 engines   16 ready   0 not ready     |
 +--------------------------------------------------------------+
 +---------------+----------------------------------+--------+---------+
 | KEY           | TARGET                           | STACK  | STATUS  |
@@ -274,7 +274,7 @@ output    : out_live/target
 | symptom | fix |
 |---|---|
 | `engine not ready: not built` | `python deob.py build` |
-| `dotnet not on PATH` | install the .NET 8 SDK, or skip the `fuscator77` / `moonsec` engines |
+| `dotnet not on PATH` | install the .NET 8 SDK, or skip the `fuscator77` / `moonsec` / `ironbrew2` engines |
 | `luau binaries missing` | `python deob.py setup` |
 | engine exits non-zero with "not <obfuscator>" | wrong engine for that file — trust `deob detect`, or use `--all` |
 | output is 0 bytes but exit 0 | the engine failed silently; that is what `part` is for — read `_log.txt` |

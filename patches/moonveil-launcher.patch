@@ -1,0 +1,24 @@
+diff --git a/b/run_moonveil.py b/b/run_moonveil.py
+new file mode 100644
+index 0000000..eb63346
+--- /dev/null
++++ b/b/run_moonveil.py
+@@ -0,0 +1,18 @@
++"""Launcher for the axom MoonVeil deobfuscator as a deob.py engine.
++
++    python run_moonveil.py <input.lua> -o <output.lua> [--timeout N]
++
++The package re-spawns itself with `python -m moonveil`, which only resolves when
++the working directory is this folder; deob.py runs engines with cwd = engine root.
++"""
++import os
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++os.chdir(HERE)
++sys.path.insert(0, HERE)
++
++from moonveil.__main__ import main  # noqa: E402
++
++if __name__ == "__main__":
++    sys.exit(main())

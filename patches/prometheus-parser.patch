@@ -1,0 +1,13 @@
+diff --git a/a/src/lua/parser.js b/b/src/lua/parser.js
+index 3aee690..0192092 100644
+--- a/a/src/lua/parser.js
++++ b/b/src/lua/parser.js
+@@ -107,7 +107,7 @@ class Parser {
+   blockEnds() {
+     const t = this.token;
+     if (t.kind === TokenKind.Eof) return true;
+-    return t.kind === TokenKind.Keyword && BLOCK_TERMINATORS.has(t.value);
++    return t.kind === TokenKind.Keyword && TERMINATORS.has(t.value);
+   }
+ 
+   parseStatement() {

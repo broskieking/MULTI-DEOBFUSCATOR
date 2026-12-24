@@ -88,8 +88,14 @@ _add(Engine(
     root="Prometheus-Deobfuscator-main/Prometheus-Deobfuscator-main",
     entry="bin/pdeobf.js",
     args=["{in}", "-o", "{out}"],
+    # pdeobf only accepts byte-exact Prometheus printer output; forks that add a
+    # comment banner or newlines (25ms) are refused, so retry without the check.
+    # A forced run is reported as partial.
+    fallback_args=["{in}", "-o", "{out}", "--force"],
     markers=[
         (r"prometheus", "prometheus name", 2),
+        (r"discord\.gg/25ms", "25ms (Prometheus fork) banner", HARD),
+        (r"25ms was here", "25ms anti-tamper tag", HARD),
         (r"--\s*Obfuscated (?:by|with) Prometheus", "prometheus banner", HARD),
         # every Prometheus preset opens with a string table of decimal escapes
         (r"\Areturn\s*\(\s*function\s*\(\.\.\.\)\s*local\s+\w+\s*=\s*\{\s*\"(?:\\\d{2,3}){4,}\"",
@@ -235,6 +241,43 @@ _add(Engine(
 ))
 
 _add(Engine(
+    key="ironbrew2",
+    name="IronBrew2 Devirtualizer",
+    target="IronBrew 2 (incl. super-opcodes / max-cflow test flips)",
+    kind="dotnet",
+    root="IronbrewDeobfuscator/src",
+    entry="IronbrewDeobfuscator.csproj",
+    args=["{in}", "-o", "{out}"],
+    ext=".luac",
+    markers=[
+        # IB2 ships no banner: the loader prologue and the deserializer opener are
+        # its tell (6/6 IronBrew2 samples, 0 hits on 140 files of other families)
+        (r"local \w+=string\.byte;local \w+=string\.char;local \w+=string\.sub;local \w+=table\.concat;"
+         r"local \w+=table\.insert;local \w+=math\.ldexp;local \w+=getfenv or function\(\)return _ENV end;",
+         "ironbrew2 loader prologue", HARD),
+        (r"local function \w+\(\w+\)local \w+,\w+,\w+=\"\",\"\",\{\}local \w+=256;",
+         "ironbrew2 deserializer", HARD),
+    ],
+    notes="writes Lua 5.1 bytecode; decompile with unluac 1.3+ (patches/ironbrew2.patch is required)",
+))
+
+_add(Engine(
+    key="moonveil",
+    name="MoonVeil Deobfuscator (axom)",
+    target="MoonVeil v1.0 - v2.0.26",
+    kind="py",
+    root="moonveil-deobfuscator",
+    entry="run_moonveil.py",
+    args=["{in}", "-o", "{out}", "--timeout", "240"],
+    timeout=300,
+    markers=[
+        (r"MoonVeil Obfuscator|generated using MoonVeil|protected using the MoonVeil", "moonveil banner", HARD),
+        (r"moonveil\.cc", "moonveil site", 2),
+    ],
+    notes="static; recovers small/medium payloads fully, refuses (no output) when it cannot",
+))
+
+_add(Engine(
     key="centurion",
     name="Centurion Polymorphic Deobfuscator",
     target="Centurion v6 / v6.1",
@@ -314,7 +357,7 @@ _add(Engine(
 AUTO_ORDER = [
     "luraph_rs", "luraph15", "luraph14", "luraph_py", "ferib",
     "prometheus", "clyde", "hercules", "ironveil", "luaobfuscator",
-    "fuscator77", "moonsec", "centurion", "layered",
+    "fuscator77", "moonsec", "ironbrew2", "moonveil", "centurion", "layered",
 ]
 # engines registered without a slot above still take part, after the known ones
 AUTO_ORDER += [k for k in ENGINES if k not in AUTO_ORDER]
@@ -760,6 +803,8 @@ def engine_timeout(e: Engine, requested: float | None) -> float:
 WATERMARK = "-- Deobfuscated by broskie_king | discord.gg/UgJVasDnWE"
 FOREIGN_MARKS = [
     re.compile(r"^-- Deobfuscated by 2zvh \| discord\.gg/syncrypt(?=[ \t]*\r?$)", re.M),
+    # moonveil (axom): a block comment with the author's channel + invite
+    re.compile(r"\A--\[\[\s*deobfuscated by Axomic moonveil deobfuscator.*?\]\]", re.S | re.I),
 ]
 
 
@@ -1011,6 +1056,9 @@ PATCHES = [
     ("luraph15", "luraph15.patch", 2),
     ("luaobfuscator", "luaobfuscator-watermark.patch", 3),
     ("ironveil", "ironveil-watermark.patch", 3),
+    ("prometheus", "prometheus-parser.patch", 2),
+    ("ironbrew2", "ironbrew2.patch", 3),
+    ("moonveil", "moonveil-launcher.patch", 2),
 ]
 
 

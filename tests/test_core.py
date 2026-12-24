@@ -247,6 +247,26 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("2zvh", text)
         self.assertIn("local a = 1", text)
 
+    def test_moonveil_credit_block_is_replaced(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write("
+            "'--[[\\n\\ndeobfuscated by Axomic moonveil deobfuscator\\n\\nour discord server : x\\n\\n]]\\n\\n'"
+            " + 'print(1)\\n' * 30)"))
+        text = Path(r["primary"]).read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(deob.WATERMARK))
+        self.assertNotIn("Axomic", text)
+        self.assertIn("print(1)", text)
+
+    def test_new_engines_registered(self):
+        for key in ("ironbrew2", "moonveil"):
+            self.assertIn(key, deob.ENGINES)
+            self.assertIn(key, deob.AUTO_ORDER)
+        ib2 = ("local C=string.byte;local T=string.char;local B=string.sub;local Q=table.concat;"
+               "local c=table.insert;local P=math.ldexp;local I=getfenv or function()return _ENV end;"
+               "local function M(C)local l,n,D=\"\",\"\",{}local o=256;")
+        self.assertEqual(deob.fingerprint(ib2)[0][0], "ironbrew2")
+        self.assertEqual(deob.fingerprint("--[[\n\ndiscord.gg/25ms\n\n--]]\nreturn 1")[0][0], "prometheus")
+
     def test_timeout(self):
         r = self.run_it(self.engine("import time; time.sleep(30)"), timeout=1)
         self.assertEqual((r["status"], r["exit"]), ("fail", -9))
