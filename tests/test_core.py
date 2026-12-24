@@ -293,6 +293,11 @@ class NativeEngineTests(unittest.TestCase):
             self.assertTrue(deob.engine_ready(e)[0])
             deob.dotnet_exe = lambda _e: Path("b/Tool.dll")
             self.assertEqual(deob.engine_ready(e), (False, "dotnet not on PATH"))
+            # the registry must not hard-require dotnet either
+            ms = deob.ENGINES["moonsec"]
+            deob.dotnet_exe = lambda _e: Path("b/MoonsecDeobfuscator")
+            if deob.engine_root(ms).is_dir():
+                self.assertNotEqual(deob.engine_ready(ms)[1], "dotnet not on PATH")
         finally:
             deob.dotnet_exe, deob.shutil.which = real_exe, real_which
 

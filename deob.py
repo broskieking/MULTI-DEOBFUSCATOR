@@ -218,7 +218,6 @@ _add(Engine(
         (r"77FUS\|", "77fuscator blob header", HARD),
         (r"77fuscator", "77fuscator name", HARD),
     ],
-    requires=("dotnet",),
 ))
 
 _add(Engine(
@@ -233,7 +232,6 @@ _add(Engine(
         (r"moonsec", "moonsec name", HARD),
         (r"MoonSec\s*V\d", "moonsec banner", HARD),
     ],
-    requires=("dotnet",),
 ))
 
 _add(Engine(
