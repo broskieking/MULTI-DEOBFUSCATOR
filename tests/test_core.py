@@ -124,7 +124,7 @@ class ExtractTests(unittest.TestCase):
 class DetectTests(unittest.TestCase):
     def test_banner_wins(self):
         hits = deob.fingerprint("-- This file was protected using Luraph Obfuscator v15.1\nreturn 1")
-        self.assertEqual(hits[0][0], "luraph15")
+        self.assertEqual([k for k, _s, _w in hits][:2], ["luraph_rs", "luraph15"])
 
     def test_opcode_table_hint_reaches_ferib(self):
         hits = deob.fingerprint("local t = { [1] = bit32.bxor, [2] = bit32.band }")
@@ -140,7 +140,8 @@ class DetectTests(unittest.TestCase):
 
     def test_luraph_14_9_prefers_luraph14(self):
         src = "-- This file was protected using Luraph Obfuscator v14.9 [https://lura.ph/]\nreturn({})"
-        self.assertEqual([k for k, _s, _w in deob.fingerprint(src)][:2], ["luraph14", "luraph_py"])
+        self.assertEqual([k for k, _s, _w in deob.fingerprint(src)][:3],
+                         ["luraph14", "luraph_py", "luraph_rs"])
 
     def test_chaotic_bootstrap_goes_to_luaobfuscator(self):
         src = ("local v0=string.char;local v1=string.byte;local function v7(v24,v25) "
@@ -230,9 +231,47 @@ class RunnerTests(unittest.TestCase):
             "print('1 functions, 0 unlifted blocks')"))
         self.assertEqual(r["status"], "ok")
 
+    def test_devirt_error_blocks_are_partial(self):
+        r = self.run_it(self.engine(
+            "import sys; open(sys.argv[2], 'w').write('local a = 1\\n' * 40 + "
+            "'error(\"devirt: symbolic register store (at 0:98)\")\\n')"))
+        self.assertEqual(r["status"], "partial")
+        self.assertTrue(any("devirt" in d for d in r["degraded"]))
+
     def test_timeout(self):
         r = self.run_it(self.engine("import time; time.sleep(30)"), timeout=1)
         self.assertEqual((r["status"], r["exit"]), ("fail", -9))
+
+
+class NativeEngineTests(unittest.TestCase):
+    """kind="native": a prebuilt binary run directly, {root} in env."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.e = deob.Engine(key="n", name="n", target="n", kind="native", root=str(self.tmp),
+                             entry="bin/tool{exe}", build_dir="proj",
+                             args=["{in}", "-o", "{out}"], env={"DEOB_ROOT": "{root}"})
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_missing_binary_is_not_ready(self):
+        ok, why = deob.engine_ready(self.e)
+        self.assertFalse(ok)
+        self.assertIn("not built", why)
+
+    def test_runs_binary_directly(self):
+        exe = self.tmp / "bin" / ("tool" + deob.EXE)
+        exe.parent.mkdir()
+        exe.write_bytes(b"")
+        self.assertTrue(deob.engine_ready(self.e)[0])
+        cmd = deob.build_command(self.e, Path("a.lua"), Path("b.lua"), self.tmp)
+        self.assertEqual(cmd, [str(exe), "a.lua", "-o", "b.lua"])
+        self.assertEqual(deob.engine_env(self.e)["DEOB_ROOT"], str(self.tmp))
+
+    def test_root_env_does_not_need_luau(self):
+        self.assertFalse(self.e.needs_luau)
+        self.assertFalse(deob.ENGINES["luraph_rs"].needs_luau)
 
 
 class CliTests(unittest.TestCase):

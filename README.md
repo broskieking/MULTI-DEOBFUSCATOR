@@ -2,7 +2,7 @@
 
 # MULTI-DEOBFUSCATOR
 
-**One CLI. Thirteen Lua / Luau deobfuscation engines. Drop a script, get the truth back.**
+**One CLI. Fourteen Lua / Luau deobfuscation engines. Drop a script, get the truth back.**
 
 Detect → dispatch → deobfuscate → dump everything.
 
@@ -20,7 +20,7 @@ Detect → dispatch → deobfuscate → dump everything.
 
 Lua obfuscators multiply faster than anyone can keep a toolchain for. Every new
 protection drops with its own deobfuscator, its own invocation, its own output
-folder, its own failure mode. You end up with thirteen half-remembered commands and
+folder, its own failure mode. You end up with fourteen half-remembered commands and
 a folder of scripts you cannot tell apart.
 
 MULTI-DEOBFUSCATOR collapses that into one command. It fingerprints the input
@@ -136,7 +136,7 @@ detected: nothing - brute forcing
 
 ## Engines
 
-Thirteen engines, one interface. The `key` is what you pass to `-e`.
+Fourteen engines, one interface. The `key` is what you pass to `-e`.
 
 | # | key | protection | family | runtime | output |
 |---|---|---|---|---|---|
@@ -153,6 +153,7 @@ Thirteen engines, one interface. The `key` is what you pass to `-e`.
 | 11 | `moonsec` | Moonsec v3 | bytecode rewriter | .NET 8 | source |
 | 12 | `centurion` | Centurion v6 / v6.1 | static + sandbox | Python + Luau | lift, trace, maximal |
 | 13 | `layered` | multi-layer Luau VM protectors | live constant recovery | Python + Luau | strings, pools, blobs |
+| 14 | `luraph_rs` | Luraph v14.x / v15.0 - v15.2 | sandboxed run + devirt | native (Rust) + bundled Luau | source |
 
 `deob list` renders the same inventory live, with readiness per engine:
 
@@ -161,7 +162,7 @@ A not-ready engine shows *why* in the STATUS column (`source missing`,
 
 ```text
 +--------------------------------------------------------------+
-| MULTI-DEOBFUSCATOR   13 engines   13 ready   0 not ready     |
+| MULTI-DEOBFUSCATOR   14 engines   14 ready   0 not ready     |
 +--------------------------------------------------------------+
 +---------------+----------------------------------+--------+---------+
 | KEY           | TARGET                           | STACK  | STATUS  |
@@ -179,6 +180,7 @@ A not-ready engine shows *why* in the STATUS column (`source missing`,
 | moonsec       | Moonsec v3                       | dotnet | ready   |
 | centurion     | Centurion v6 / v6.1              | py     | ready   |
 | layered       | multi-layer Luau VM protectors   | py     | ready   |
+| luraph_rs     | Luraph v14.x / v15.0 - v15.2     | native | built   |
 +---------------+----------------------------------+--------+---------+
 ```
 

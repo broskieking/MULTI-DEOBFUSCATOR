@@ -27,6 +27,7 @@ _engines/
 | `moonsec` | `MoonsecDeobfuscator.csproj` | .NET 8 |
 | `centurion` | `centurion.py` | Python + Luau |
 | `layered` | *(built in)* | Python + Luau |
+| `luraph_rs` (dir `luraph-rs`) | `src/native/target/release/luraph-deob(.exe)` | native (Rust) |
 
 Sub-paths inside an engine directory are configured in the `root` field of the
 registry in `deob.py`; adjust them if your copy nests differently.
@@ -40,6 +41,9 @@ registry in `deob.py`; adjust them if your copy nests differently.
 | `{in}` | absolute path to the input file |
 | `{out}` | path where the engine should write its primary result |
 | `{outdir}` | a fresh per-run directory the engine may fill with anything |
+
+In `env` values you can also use `{root}` (the engine directory), `{tools}`
+(the Luau toolchain fetched by `setup`), `{vendor}`, `{home}` and `{exe}`.
 
 The engine runs with `cwd` set to its own directory, so relative paths inside an
 engine keep working. Stdout and stderr are captured verbatim into `_log.txt`.
@@ -88,6 +92,26 @@ phase is slow, and `--keep-harness` to keep the generated `.luau` in `work/` for
 debugging. Exit code is `0` when something was recovered and `4` when the replay
 ran but produced nothing, so `deob.py` reports that run as `partial`, never `ok`.
 
+## `luraph_rs`
+
+A Rust devirtualizer that runs the Luraph script in a patched Luau (shipped in
+`src/bin/<os>-<arch>/`, no `deob.py setup` needed) and lifts what the VM
+executes. Layout under `_engines/luraph-rs/`:
+
+```
+src/native/            cargo project (Cargo.toml, src/)
+src/native/target/release/luraph-deob(.exe)   the binary deob.py runs
+src/runtime/           envlog.luau, datatypes.luau, zstd.luau
+src/bin/<os>-<arch>/   luau, luau-ast
+src/resources/         protocol.json
+```
+
+`deob.py` passes `DEOB_ROOT=<engine dir>` so the binary finds its runtime.
+`python deob.py build -e luraph_rs` runs `cargo build --release` when Rust is
+installed and keeps the prebuilt binary otherwise. Blocks it could not recover
+are emitted as `error("devirt: ...")` and VM runtime helpers as
+`error("... not devirtualized")`; both mark the run `partial`.
+
 ## Adding an engine
 
 ```python
@@ -95,7 +119,7 @@ _add(Engine(
     key="myengine",
     name="My Engine",
     target="MyObfuscator v2",
-    kind="node",                       # py | node | dotnet
+    kind="node",                       # py | node | dotnet | native
     root="myengine",                   # directory under _engines/
     entry="cli.js",                    # entrypoint inside it
     args=["{in}", "-o", "{out}"],      # {in} {out} {outdir}

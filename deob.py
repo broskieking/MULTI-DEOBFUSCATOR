@@ -8,8 +8,8 @@
     python deob.py run <file.lua> --all      run every engine, keep every dump
     python deob.py run <file.lua> -e hercules -o clean.lua
     python deob.py doctor                    what is missing, and why
-    python deob.py setup                     fetch luau, build the .NET engines
-    python deob.py build                     build the .NET engines
+    python deob.py setup                     fetch luau, build the .NET / native engines
+    python deob.py build                     build the .NET / native engines
     python deob.py selftest                  each engine against its own samples
 """
 
@@ -42,7 +42,7 @@ class Engine:
     key: str
     name: str
     target: str
-    kind: str                       # py | node | dotnet
+    kind: str                       # py | node | dotnet | native (compiled binary)
     root: str                       # relative to _engines
     entry: str                      # relative to root
     args: list[str]                 # {in} {out} {outdir} placeholders
@@ -54,6 +54,7 @@ class Engine:
     env: dict[str, str] = field(default_factory=dict)
     fallback_args: list[str] | None = None
     needs_luau: bool = False
+    build_dir: str = ""             # native: cargo project inside root
     notes: str = ""
     compiled: list[tuple[re.Pattern, str, int]] = field(default_factory=list, repr=False)
 
@@ -63,7 +64,7 @@ class Engine:
             pattern, label = m[0], m[1]
             weight = m[2] if len(m) > 2 else 1
             self.compiled.append((re.compile(pattern, flags), label, weight))
-        if self.env:
+        if any("{tools}" in v for v in self.env.values()):
             self.needs_luau = True
 
 
@@ -288,8 +289,30 @@ _add(Engine(
     notes="runs the loader in luau and records every decrypted constant",
 ))
 
+_add(Engine(
+    key="luraph_rs",
+    name="Luraph v14/v15 devirtualizer (Rust)",
+    target="Luraph v14.x / v15.0 - v15.2",
+    kind="native",
+    root="luraph-rs",
+    entry="src/native/target/release/luraph-deob{exe}",
+    build_dir="src/native",
+    args=["{in}", "-o", "{out}"],
+    env={"DEOB_ROOT": "{root}"},
+    markers=[
+        # measured on the sample set: beats luraph15 on every v15.x (v15.0 / v15.1 clean,
+        # v15.2 past the anti-tamper loop), so it outranks it by one point...
+        (r"This file was protected using Luraph Obfuscator v15", "luraph v15 banner", HARD),
+        (r"Luraph Obfuscator v15", "luraph v15 banner", HARD),
+        (r"Luraph Obfuscator v15\.\d", "v15.x devirt preferred", 1),
+        # ...but on v14 it lifts the VM loader, not the payload: after luraph14 / luraph_py
+        (r"This file was protected using Luraph Obfuscator v14\.", "luraph v14 banner (fallback)", 1),
+    ],
+    notes="ships its own patched luau in src/bin; cargo only needed to rebuild",
+))
+
 AUTO_ORDER = [
-    "luraph15", "luraph14", "luraph_py", "ferib",
+    "luraph_rs", "luraph15", "luraph14", "luraph_py", "ferib",
     "prometheus", "clyde", "hercules", "ironveil", "luaobfuscator",
     "fuscator77", "moonsec", "centurion", "layered",
 ]
@@ -389,6 +412,10 @@ def ensure_luau() -> tuple[bool, str]:
 RUNTIME = {"node": "node", "dotnet": "dotnet"}
 
 
+def native_exe(e: Engine) -> Path:
+    return engine_root(e) / e.entry.replace("{exe}", EXE)
+
+
 def engine_ready(e: Engine) -> tuple[bool, str]:
     root = engine_root(e)
     if not root.is_dir():
@@ -401,6 +428,10 @@ def engine_ready(e: Engine) -> tuple[bool, str]:
     if e.kind == "dotnet":
         if dotnet_exe(e) is None:
             return False, "not built (run: python deob.py build)"
+        return True, "built"
+    if e.kind == "native":
+        if not native_exe(e).is_file():
+            return False, "not built (needs cargo: python deob.py build)"
         return True, "built"
     if not (root / e.entry).is_file():
         return False, f"entry missing: {e.entry}"
@@ -419,6 +450,19 @@ def _build(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
 
 
 def build_engine(e: Engine, verbose: bool = False) -> tuple[bool, str]:
+    if e.kind == "native":
+        proj = engine_root(e) / e.build_dir
+        if not (proj / "Cargo.toml").is_file():
+            return False, f"Cargo.toml missing in {proj}"
+        if shutil.which("cargo") is None:
+            if native_exe(e).is_file():
+                return True, f"{native_exe(e)} (prebuilt; install Rust to rebuild)"
+            return False, "cargo not on PATH (install Rust from https://rustup.rs)"
+        r = _build(["cargo", "build", "--release"], proj)
+        if r.returncode != 0 or not native_exe(e).is_file():
+            tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-12:])
+            return False, tail or "cargo build failed"
+        return True, str(native_exe(e))
     if e.kind != "dotnet":
         return True, "nothing to build"
     root = engine_root(e)
@@ -455,6 +499,8 @@ def build_command(e: Engine, src: Path, out: Path, outdir: Path) -> list[str]:
         if exe is None:
             raise RuntimeError(f"{e.key}: not built")
         base = [str(exe)] if exe.suffix.lower() == ".exe" else ["dotnet", str(exe)]
+    elif e.kind == "native":
+        base = [str(native_exe(e))]
     elif e.kind == "node":
         base = ["node", str(engine_root(e) / e.entry)]
     else:
@@ -472,6 +518,7 @@ def engine_env(e: Engine) -> dict[str, str]:
     env.setdefault("PYTHONUTF8", "1")
     subs = {
         "{tools}": str(LUAU_DIR),
+        "{root}": str(engine_root(e)),
         "{exe}": EXE,
         "{vendor}": str(VENDOR),
         "{home}": str(HOME),
@@ -774,6 +821,7 @@ DEGRADED_LOG = [
 DEGRADED_OUT = [
     (r"not devirtualized", "functions left virtualized"),
     (r"devirt: unstructured jump", "unstructured jumps in output"),
+    (r"error\(\"devirt:(?! unstructured jump)", "unrecovered blocks (error(\"devirt:...\"))"),
 ]
 OUT_SCAN = 4_000_000   # bytes of the primary output scanned for degradation markers
 
@@ -895,7 +943,7 @@ def cmd_run(args) -> int:
 
 
 def cmd_build(args) -> int:
-    keys = args.engine or [k for k, e in ENGINES.items() if e.kind == "dotnet"]
+    keys = args.engine or [k for k, e in ENGINES.items() if e.kind in ("dotnet", "native")]
     rc = 0
     for key in keys:
         e = ENGINES.get(key)
@@ -959,12 +1007,13 @@ def cmd_setup(args) -> int:
     print(f"[{' ok ' if ok else 'fail'}] luau: {msg}")
     print("[setup] engine patches ...")
     cmd_patch(args)
-    print("[setup] .NET engines ...")
+    print("[setup] .NET / native engines ...")
     rc = 0
     for key, e in ENGINES.items():
-        if e.kind != "dotnet":
+        if e.kind not in ("dotnet", "native"):
             continue
-        if not (engine_root(e) / e.entry).is_file():
+        marker = (engine_root(e) / e.build_dir / "Cargo.toml") if e.kind == "native" else (engine_root(e) / e.entry)
+        if not marker.is_file():
             print(f"[skip] {key}: engine sources not present")
             continue
         built, msg = build_engine(e)
@@ -1035,13 +1084,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("setup", help="fetch luau, apply engine patches, build the .NET engines")
+    p = sub.add_parser("setup", help="fetch luau, apply engine patches, build the .NET / native engines")
     p.set_defaults(func=cmd_setup)
 
     p = sub.add_parser("patch", help="apply the bundled engine fixes (idempotent)")
     p.set_defaults(func=cmd_patch)
 
-    p = sub.add_parser("build", help="build the .NET engines")
+    p = sub.add_parser("build", help="build the .NET / native engines")
     p.add_argument("-e", "--engine", action="append")
     p.add_argument("-v", "--verbose", action="store_true")
     p.set_defaults(func=cmd_build)
