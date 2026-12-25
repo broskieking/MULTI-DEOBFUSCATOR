@@ -205,6 +205,54 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r["status"], "fail")
         self.assertIn("nope", r["stderr_tail"])
 
+    def test_trace_header_is_partial(self):
+        # luraph_rs without --verbose prints only "wrote a behaviour trace"; the
+        # header inside the file is what says it was a trace
+        r = self.run_it(self.engine(
+            "import sys\n"
+            "open(sys.argv[2], 'w').write('-- run status: finished\\n-- 12 statements recorded in 0.1s\\n' + 'x=1\\n' * 40)\n"
+            "print('[!] Could not devirtualize: wrote a behaviour trace instead')\n"))
+        self.assertEqual(r["status"], "partial")
+        self.assertIn("trace fallback, not a full lift", r["degraded"])
+
+    def test_empty_trace_is_fail(self):
+        r = self.run_it(self.engine(
+            "import sys\n"
+            "open(sys.argv[2], 'w').write('-- run status: script error: boom\\n-- 0 statements recorded in 0.05s\\n' + ' ' * 200)\n"))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn(deob.EMPTY_TRACE, r["degraded"])
+
+    def test_script_error_trace_is_flagged(self):
+        r = self.run_it(self.engine(
+            "import sys\n"
+            "open(sys.argv[2], 'w').write('-- run status: script error: x\\n-- 40 statements recorded\\n' + 'y=2\\n' * 40)\n"))
+        self.assertEqual(r["status"], "partial")
+        self.assertIn("replay hit a script error", r["degraded"])
+
+    def test_luraph_preamble_alone_is_empty(self):
+        pre = ("getgenv().request = function(arg, arg2)\nend\n"
+               "_G.syn = {\n\trequest = function(arg, arg2)\n\tend\n}\n"
+               "shared._bsdata0 = {\n\t\"x\",\n\t1\n}\n")
+        self.assertTrue(deob.preamble_only(pre))
+        self.assertFalse(deob.preamble_only(pre + "local Players = game:GetService(\"Players\")\n"))
+        self.assertFalse(deob.preamble_only("-- just a comment\n"))
+
+    def test_old_house_watermark_is_rebranded(self):
+        f = self.tmp / "o.lua"
+        f.write_text("-- Deobfuscated by VantaTools | discord.gg/UgJVasDnWE\n\nprint(1)\n", encoding="utf-8")
+        self.assertTrue(deob.rebrand(f))
+        self.assertTrue(f.read_text(encoding="utf-8").startswith(deob.WATERMARK))
+
+    def test_sandbox_patches_registered(self):
+        names = {name for _k, name, _s in deob.PATCHES}
+        for key in ("luraph-rs", "luraph15", "luraph14", "luraph-py"):
+            self.assertIn(f"{key}-sandbox.patch", names)
+            text = (deob.PATCH_DIR / f"{key}-sandbox.patch").read_text(encoding="utf-8", errors="replace")
+            for mark in ("[vanta] executor API stubs", "[vanta] output-like globals",
+                         "[vanta] readable loadstring stage", "[vanta] identifier-only globals",
+                         "[vanta] Roblox errors where obfuscators probe"):
+                self.assertIn(mark, text, f"{key}: {mark}")
+
     def test_fallback_is_never_ok(self):
         e = self.engine("import sys\n"
                         "if '--fb' in sys.argv: open(sys.argv[2], 'w').write('z' * 500)\n"

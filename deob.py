@@ -803,6 +803,8 @@ def engine_timeout(e: Engine, requested: float | None) -> float:
 WATERMARK = "-- Deobfuscated by broskie_king | discord.gg/UgJVasDnWE"
 FOREIGN_MARKS = [
     re.compile(r"^-- Deobfuscated by 2zvh \| discord\.gg/syncrypt(?=[ \t]*\r?$)", re.M),
+    # the old in-house header (before the broskie_king rename)
+    re.compile(r"^-- Deobfuscated by VantaTools \| discord\.gg/UgJVasDnWE(?=[ \t]*\r?$)", re.M),
     # moonveil (axom): a block comment with the author's channel + invite
     re.compile(r"\A--\[\[\s*deobfuscated by Axomic moonveil deobfuscator.*?\]\]", re.S | re.I),
 ]
@@ -875,6 +877,9 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
     degraded = degradation(out + "\n" + err, primary) if produced else []
     if tiny:
         degraded.insert(0, f"{size}-byte stub for a {src.stat().st_size}-byte input")
+    # a trace that recorded nothing is no result at all: let the next engine run
+    if EMPTY_TRACE in degraded:
+        produced = False
     ok = produced and code == 0 and mode_used == "primary" and not degraded
     status = "ok" if ok else ("partial" if produced else "fail")
     if verbose:
@@ -900,7 +905,7 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
 DEGRADED_LOG = [
     (r"run status:\s*script error", "replay hit a script error"),
     (r"run status:\s*aborted", "replay aborted (endless loop / budget)"),
-    (r"trace-assisted|trace-only|--trace-fallback|writing behaviou?r trace",
+    (r"trace-assisted|trace-only|--trace-fallback|writing behaviou?r trace|wrote a behaviou?r trace",
      "trace fallback, not a full lift"),
     (r"resolved to bootstrap|runtime scaffolding", "lifted the loader, not the payload"),
     (r"unresolved VM state", "unresolved VM states"),
@@ -912,6 +917,28 @@ DEGRADED_OUT = [
     (r"error\(\"devirt:(?! unstructured jump)", "unrecovered blocks (error(\"devirt:...\"))"),
 ]
 OUT_SCAN = 4_000_000   # bytes of the primary output scanned for degradation markers
+# The sandbox tracers write a `-- run status: ...` / `-- N statements recorded`
+# header into the result itself, and some (luraph_rs without --verbose) print
+# neither to the console, so the header is the only place that says "trace".
+TRACE_HEAD = 4096
+TRACE_MARKS = [
+    (r"^--\s*run status:", "behaviour trace, not a lift"),
+    (r"^--\s*run status:\s*script error", "replay hit a script error"),
+    (r"^--\s*run status:\s*(?:aborted|stopped)", "replay aborted (endless loop / budget)"),
+]
+EMPTY_TRACE = "empty trace (the script recorded nothing)"
+# Luraph's loader installs these before the payload runs (`_bsdata0` handoff,
+# request / syn / table.concat hooks in getgenv, _G and shared). A trace that
+# holds nothing else never reached the script, whatever the engine claims.
+LURAPH_PREAMBLE = re.compile(
+    r"(?:getgenv\(\)|_G|shared)\.(?:request|http_request|httpRequest|httprequest|http|syn|table|_bsdata0)\s*=")
+
+
+def preamble_only(body: str) -> bool:
+    """Every top-level statement of the result is Luraph's environment preamble."""
+    tops = [ln for ln in body.splitlines()
+            if ln and not ln[0].isspace() and not ln.startswith(("--", "}", "end", ")"))]
+    return bool(tops) and all(LURAPH_PREAMBLE.match(ln) for ln in tops)
 
 
 def degradation(log: str, primary: Path | None) -> list[str]:
@@ -930,6 +957,13 @@ def degradation(log: str, primary: Path | None) -> list[str]:
             n = len(re.findall(pattern, body))
             if n:
                 why.append(f"{label} x{n}")
+        head = body[:TRACE_HEAD]
+        for pattern, label in TRACE_MARKS:
+            if re.search(pattern, head, re.M | re.I) and label not in why:
+                why.append(label)
+        m = re.search(r"^--\s*(\d+) statements? recorded", head, re.M)
+        if (m and int(m.group(1)) == 0) or (len(body) < OUT_SCAN and preamble_only(body)):
+            why.insert(0, EMPTY_TRACE)
     return why
 
 
@@ -1059,6 +1093,11 @@ PATCHES = [
     ("prometheus", "prometheus-parser.patch", 2),
     ("ironbrew2", "ironbrew2.patch", 3),
     ("moonveil", "moonveil-launcher.patch", 2),
+    # the Roblox sandbox the Luraph tracers share (one copy per engine)
+    ("luraph_rs", "luraph-rs-sandbox.patch", 1),
+    ("luraph15", "luraph15-sandbox.patch", 1),
+    ("luraph14", "luraph14-sandbox.patch", 1),
+    ("luraph_py", "luraph-py-sandbox.patch", 1),
 ]
 
 

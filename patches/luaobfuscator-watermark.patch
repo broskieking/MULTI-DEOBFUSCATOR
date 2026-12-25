@@ -7,7 +7,7 @@ index c3b53fa..8d34638 100644
  };
  
 -const OUT_HDR = '-- Deоbfuѕсаtеԁ by LeakD | discord.gg/qteAQmfJmP\n\n';
-+const OUT_HDR = '-- Deobfuscated by VantaTools | discord.gg/UgJVasDnWE\n\n';
++const OUT_HDR = '-- Deobfuscated by broskie_king | discord.gg/UgJVasDnWE\n\n';
  
  function withHdr(code) {
    return OUT_HDR + String(code || '').replace(/^\uFEFF/, '');
