@@ -237,6 +237,18 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(deob.preamble_only(pre + "local Players = game:GetService(\"Players\")\n"))
         self.assertFalse(deob.preamble_only("-- just a comment\n"))
 
+    def test_anti_tamper_loop_alone_is_no_result(self):
+        loop = ("-- Deobfuscated by x\n\nwhile true do\n\tlocal function fn(arg, key)\n"
+                "\t\treturn arg[key]\n\tend\nend\n")
+        self.assertTrue(deob.tamper_loop_only(loop))
+        self.assertFalse(deob.tamper_loop_only("while true do\n\tprint(1)\n\ttask.wait(1)\nend\n"))
+        self.assertFalse(deob.tamper_loop_only("while true do game:GetService(\"RunService\").Heartbeat:Wait() end"))
+        r = self.run_it(self.engine(
+            "import sys\n"
+            "open(sys.argv[2], 'w').write('while true do\\n  local function f(a, b)\\n    return a[b]\\n  end\\nend\\n')\n"))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn(deob.TAMPER_LOOP, r["degraded"])
+
     def test_old_house_watermark_is_rebranded(self):
         f = self.tmp / "o.lua"
         f.write_text("-- Deobfuscated by VantaTools | discord.gg/UgJVasDnWE\n\nprint(1)\n", encoding="utf-8")

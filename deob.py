@@ -175,6 +175,8 @@ _add(Engine(
     markers=[
         # also handles 14.8 / 14.9 better than luraph_py on real samples, so it ranks first
         (r"This file was protected using Luraph Obfuscator v14\.[789]", "luraph v14.7-14.9 banner", HARD),
+        # the compressed loader (no banner): `LPH:` ascii85 blob + LZMA inflater
+        (r"Luraph decompression error", "luraph compressed loader", HARD),
     ],
     notes="needs python on PATH for the symbolic devirt bridge",
 ))
@@ -257,6 +259,11 @@ _add(Engine(
          "ironbrew2 loader prologue", HARD),
         (r"local function \w+\(\w+\)local \w+,\w+,\w+=\"\",\"\",\{\}local \w+=256;",
          "ironbrew2 deserializer", HARD),
+        # the forks (25ms "ib2 fork", AztupBrew): helpers off `table, string, bit`
+        # aliases and a base-36 LZW deserializer
+        (r"local \w+,\w+,\w+=table,string,bit local [\w,]+=\w+\.byte,\w+\.char,\w+\.sub,"
+         r"\w+\.concat,\w+\.insert,math\.ldexp,getfenv and getfenv\(\)or _ENV", "ironbrew2 fork prologue", HARD),
+        (r"AztupBrew", "AztupBrew (IronBrew2 fork) banner", HARD),
     ],
     notes="writes Lua 5.1 bytecode; decompile with unluac 1.3+ (patches/ironbrew2.patch is required)",
 ))
@@ -878,7 +885,7 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
     if tiny:
         degraded.insert(0, f"{size}-byte stub for a {src.stat().st_size}-byte input")
     # a trace that recorded nothing is no result at all: let the next engine run
-    if EMPTY_TRACE in degraded:
+    if EMPTY_TRACE in degraded or TAMPER_LOOP in degraded or LOADER_STUB in degraded:
         produced = False
     ok = produced and code == 0 and mode_used == "primary" and not degraded
     status = "ok" if ok else ("partial" if produced else "fail")
@@ -907,7 +914,7 @@ DEGRADED_LOG = [
     (r"run status:\s*aborted", "replay aborted (endless loop / budget)"),
     (r"trace-assisted|trace-only|--trace-fallback|writing behaviou?r trace|wrote a behaviou?r trace",
      "trace fallback, not a full lift"),
-    (r"resolved to bootstrap|runtime scaffolding", "lifted the loader, not the payload"),
+    (r"resolved to bootstrap|runtime scaffolding|\d+ Luraph runtime stub", "lifted the loader, not the payload"),
     (r"unresolved VM state", "unresolved VM states"),
     (r"\b(\d+) unlifted blocks", "unlifted blocks"),
 ]
@@ -941,6 +948,27 @@ def preamble_only(body: str) -> bool:
     return bool(tops) and all(LURAPH_PREAMBLE.match(ln) for ln in tops)
 
 
+TAMPER_LOOP = "anti-tamper loop only (the script's integrity check caught the sandbox)"
+LOADER_STUB = "lifted Luraph's loader stub, not the script"
+
+
+def tamper_loop_only(body: str) -> bool:
+    """The result is nothing but an endless loop that calls nothing.
+
+    Luraph answers a failed integrity check (or a failed key check) by spinning
+    in `while true do ... end`. A lift taken after that point recovers exactly
+    that loop: a few hundred bytes that say nothing about the script.
+    """
+    code = re.sub(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", "", body, flags=re.S)
+    code = re.sub(r"\s+", " ", code).strip()
+    if not code or len(code) > 600 or not re.search(r"\b(?:while\s+true\s+do|repeat)\b", code):
+        return False
+    calls = re.sub(r"\bfunction\s*[\w.:]*\s*\(", "", code)
+    # setmetatable(...) / return(...) wrappers around the loop are not the script
+    calls = re.sub(r"\b(?:return|setmetatable|function|local|and|or|not|if|then|in)\s*\(", "", calls)
+    return re.search(r"[\w\]\)]\s*\(|:\w+\s*\(", calls) is None
+
+
 def degradation(log: str, primary: Path | None) -> list[str]:
     """Why a run that 'succeeded' is actually incomplete; empty when it is clean."""
     why = []
@@ -964,6 +992,13 @@ def degradation(log: str, primary: Path | None) -> list[str]:
         m = re.search(r"^--\s*(\d+) statements? recorded", head, re.M)
         if (m and int(m.group(1)) == 0) or (len(body) < OUT_SCAN and preamble_only(body)):
             why.insert(0, EMPTY_TRACE)
+        elif len(body) < 8192 and tamper_loop_only(body):
+            why.insert(0, TAMPER_LOOP)
+        elif "Luraph runtime function, not devirtualized" in body \
+                and len(re.findall(r"\(nil\)\[\d+\]\(", body)) >= 3:
+            # the lift walked Luraph's own loader (calls through registers it
+            # never resolved), not the script it carries
+            why.insert(0, LOADER_STUB)
     return why
 
 
