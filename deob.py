@@ -891,6 +891,13 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
     if outdir.exists():
         shutil.rmtree(outdir)
     outdir.mkdir(parents=True)
+    if src.suffix.lower() not in (".lua", ".luau"):
+        # luraph_rs (and other engines) refuse a script saved as .txt
+        # (outside outdir: everything in there is taken for engine output)
+        copy = workdir / f"_input_{e.key}" / (src.stem + ".lua")
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, copy)
+        src = copy
     wanted = outdir / (src.stem + "_deobf" + e.ext)
     before = snapshot(outdir)
     env = engine_env(e)
