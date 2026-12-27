@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -191,6 +192,18 @@ class RunnerTests(unittest.TestCase):
         r = self.run_it(self.engine("import sys; open(sys.argv[2], 'w').write('-- clean\\n' * 20)"))
         self.assertEqual(r["status"], "ok")
 
+    def test_timeout_kills_the_engines_children(self):
+        # the engine starts a long-lived child that inherits our stdout pipe; a
+        # timeout must not wait for that child to exit on its own
+        e = self.engine(
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "time.sleep(120)\n")
+        t0 = time.time()
+        r = self.run_it(e, timeout=2)
+        self.assertLess(time.time() - t0, 60)
+        self.assertEqual(r["status"], "fail")
+
     def test_tiny_stub_is_partial(self):
         r = self.run_it(self.engine("import sys; open(sys.argv[2], 'w').write('x')"))
         self.assertEqual(r["status"], "partial")
@@ -248,6 +261,20 @@ class RunnerTests(unittest.TestCase):
             "open(sys.argv[2], 'w').write('while true do\\n  local function f(a, b)\\n    return a[b]\\n  end\\nend\\n')\n"))
         self.assertEqual(r["status"], "fail")
         self.assertIn(deob.TAMPER_LOOP, r["degraded"])
+
+    def test_devirt_markers_alone_are_no_result(self):
+        only = ('-- Deobfuscated by x\n\nerror("devirt: arith on <open upvalues> 1 (at 29:4)")\n')
+        self.assertTrue(deob.devirt_markers_only(only))
+        stubs = ('local function luraph_runtime1(...)\n\terror("Luraph runtime function, not devirtualized")\n'
+                 'end\n\nerror("devirt: symbolic next pc/mode: (r4 Add 1) / 237 (at 237:1972)")\n')
+        self.assertTrue(deob.devirt_markers_only(stubs))
+        self.assertFalse(deob.devirt_markers_only('print("hi")\nerror("devirt: x (at 1:1)")\n'))
+        self.assertFalse(deob.devirt_markers_only('error("bad key")\n'))
+        r = self.run_it(self.engine(
+            "import sys\n"
+            "open(sys.argv[2], 'w').write('error(\"devirt: compare nil 1 (at 3:4)\")\\n')\n"))
+        self.assertEqual(r["status"], "fail")
+        self.assertIn(deob.DEVIRT_ONLY, r["degraded"])
 
     def test_old_house_watermark_is_rebranded(self):
         f = self.tmp / "o.lua"

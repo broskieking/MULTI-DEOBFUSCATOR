@@ -832,6 +832,56 @@ def rebrand(path: Path) -> bool:
     return False
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Kill an engine and everything it started (luau, node, dotnet helpers)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=30)
+        else:
+            import signal  # noqa: PLC0415
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run_tree(cmd: list[str], cwd: Path, timeout: float, env: dict) -> subprocess.CompletedProcess:
+    """subprocess.run with a timeout that also stops the engine's children.
+
+    `subprocess.run(timeout=...)` kills only the direct child. An engine that
+    spawned luau / node leaves it running with our stdout pipe still open, and
+    the wait for that pipe then never ends: the job hangs until the bot's own
+    timeout. The engine runs in its own process group so the whole tree goes.
+    """
+    kw: dict = {}
+    if os.name == "nt":
+        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, env=env, **kw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            # something outside the group still holds the pipes: stop waiting
+            for pipe in (proc.stdout, proc.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+            out, err = b"", b""
+        raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: bool) -> dict:
     outdir = workdir / e.key
     if outdir.exists():
@@ -854,8 +904,7 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
         cmd = render_args(e, argset, src.resolve(), wanted, outdir)
         log_parts.append(f"$ {subprocess.list2cmdline(cmd)}")
         try:
-            proc = subprocess.run(cmd, cwd=str(engine_root(e)), capture_output=True,
-                                  timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+            proc = run_tree(cmd, engine_root(e), timeout, env)
             code, out, err = proc.returncode, _as_text(proc.stdout), _as_text(proc.stderr)
         except subprocess.TimeoutExpired as exc:
             code = -9
@@ -885,7 +934,8 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
     if tiny:
         degraded.insert(0, f"{size}-byte stub for a {src.stat().st_size}-byte input")
     # a trace that recorded nothing is no result at all: let the next engine run
-    if EMPTY_TRACE in degraded or TAMPER_LOOP in degraded or LOADER_STUB in degraded:
+    if EMPTY_TRACE in degraded or TAMPER_LOOP in degraded or LOADER_STUB in degraded \
+            or DEVIRT_ONLY in degraded:
         produced = False
     ok = produced and code == 0 and mode_used == "primary" and not degraded
     status = "ok" if ok else ("partial" if produced else "fail")
@@ -950,6 +1000,23 @@ def preamble_only(body: str) -> bool:
 
 TAMPER_LOOP = "anti-tamper loop only (the script's integrity check caught the sandbox)"
 LOADER_STUB = "lifted Luraph's loader stub, not the script"
+DEVIRT_ONLY = "the lift recovered no code, only blocks it could not lift"
+
+# a line that is only a marker of something the lift could not recover
+NO_CODE_LINE = re.compile(
+    r'^\s*(?:error\("(?:devirt:|Luraph runtime function)[^\n]*\)'
+    r"|local function luraph_runtime\d+\(\.\.\.\)|end|return|;)\s*$")
+
+
+def devirt_markers_only(body: str) -> bool:
+    """Every statement of the result is an unrecoverable-block marker.
+
+    A devirtualizer that fails on the first block still writes a file, e.g. one
+    `error("devirt: symbolic next pc ...")` line: a successful exit with no code.
+    """
+    code = re.sub(r"--\[(=*)\[.*?\]\1\]|--[^\n]*", "", body, flags=re.S)
+    lines = [ln for ln in code.splitlines() if ln.strip()]
+    return bool(lines) and all(NO_CODE_LINE.match(ln) for ln in lines)
 
 
 def tamper_loop_only(body: str) -> bool:
@@ -994,6 +1061,8 @@ def degradation(log: str, primary: Path | None) -> list[str]:
             why.insert(0, EMPTY_TRACE)
         elif len(body) < 8192 and tamper_loop_only(body):
             why.insert(0, TAMPER_LOOP)
+        elif len(body) < OUT_SCAN and devirt_markers_only(body):
+            why.insert(0, DEVIRT_ONLY)
         elif "Luraph runtime function, not devirtualized" in body \
                 and len(re.findall(r"\(nil\)\[\d+\]\(", body)) >= 3:
             # the lift walked Luraph's own loader (calls through registers it
