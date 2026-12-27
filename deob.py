@@ -27,6 +27,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent))
+import deadcode  # noqa: E402  (sibling module: dead-code marker pruning)
+
 HOME = Path(__file__).resolve().parent
 VENDOR = HOME / "_engines"
 OUTDIR = HOME / "out"
@@ -925,6 +929,9 @@ def run_engine(e: Engine, src: Path, workdir: Path, timeout: float, verbose: boo
     primary = pick_primary(before, outdir, wanted)
     if primary is not None:
         rebrand(primary)
+        if e.key.startswith("luraph"):
+            # markers behind Luraph's tamper trap sit in code that never runs
+            deadcode.prune_file(primary)
     files = sorted(p for p in outdir.rglob("*") if p.is_file() and p.name != "_log.txt")
     size = primary.stat().st_size if primary else 0
     produced = size > 0

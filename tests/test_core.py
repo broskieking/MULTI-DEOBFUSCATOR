@@ -262,6 +262,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(r["status"], "fail")
         self.assertIn(deob.TAMPER_LOOP, r["degraded"])
 
+    def test_markers_behind_the_tamper_trap_are_dropped(self):
+        import deadcode
+        src = ("local trap, hang, loops\n"
+               "hang = function()\n\tif x then\n\tend\n\n\twhile true do\n\tend\nend\n"
+               "trap = function()\n\tn = 1\n\thang()\nend\n"
+               "loops = function()\n\twhile true do\n\t\tbreak\n\tend\nend\n"
+               "if bad then\n\ttrap()\n\tn = 2\n\terror(\"devirt: symbolic value store into proto array (at 1:2)\")\n"
+               "else\n\terror(\"devirt: kept (at 3:4)\")\nend\n"
+               "loops()\nerror(\"devirt: also kept (at 5:6)\")\n")
+        self.assertEqual(deadcode.never_return(src.split("\n")), {"hang", "trap"})
+        new, n = deadcode.prune(src)
+        self.assertEqual(n, 1)
+        self.assertNotIn("proto array", new)
+        self.assertIn("kept (at 3:4)", new)
+        self.assertIn("also kept", new)
+        self.assertIn("\tn = 2\n", new)
+
     def test_devirt_markers_alone_are_no_result(self):
         only = ('-- Deobfuscated by x\n\nerror("devirt: arith on <open upvalues> 1 (at 29:4)")\n')
         self.assertTrue(deob.devirt_markers_only(only))
